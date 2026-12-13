@@ -175,8 +175,12 @@
             <button type="button" id="edRedoBtn" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.5 5.5L20 10l-4.5 4.5"/><path d="M20 10h-9a7 7 0 0 0 0 14h3"/></svg>やり直し</button>
             <button type="button" id="edFileResetBtn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 9a8.5 8.5 0 1 1-.6 6.5"/><path d="M3.2 3.8v5.4h5.4"/></svg>リセット</button>
           </div>
-          <div class="ed-stage">
-            <video class="preview ed-video" id="edVideo" playsinline preload="metadata"></video>
+          <div class="ed-stage zoom-stage" id="edStage">
+            <div class="zoom-layer" id="edZoomLayer">
+              <div class="zoom-media" id="edMediaBox">
+                <video class="preview ed-video" id="edVideo" playsinline preload="metadata"></video>
+              </div>
+            </div>
             <button type="button" class="btn-primary ed-export" id="edExportBtn">書き出し</button>
             <button type="button" class="ed-bigplay" id="edBigPlay" aria-label="再生"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></button>
             <div class="ed-scrubtime hidden" id="edScrubTime">0:00.0</div>
@@ -410,7 +414,9 @@
             <button type="button" id="imFileResetBtn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 9a8.5 8.5 0 1 1-.6 6.5"/><path d="M3.2 3.8v5.4h5.4"/></svg>リセット</button>
           </div>
 
-          <div class="im-stage" id="imStage">
+          <div class="im-stage zoom-stage" id="imStage">
+           <div class="zoom-layer" id="imZoomLayer">
+            <div class="zoom-media" id="imMediaBox">
             <canvas id="imCanvas" width="300" height="150"></canvas>
             <canvas id="imAdjCanvas" class="hidden" width="300" height="150" aria-hidden="true"></canvas>
             <canvas id="imCutCanvas" class="im-cut-canvas hidden" width="300" height="150"></canvas>
@@ -440,6 +446,8 @@
             </div>
             <div class="im-text-dot hidden" id="imTextDot"></div>
             <div class="im-text-prev hidden" id="imTextPrev"></div>
+            </div>
+           </div>
           </div>
           <p class="im-meta" id="imMeta"></p>
 

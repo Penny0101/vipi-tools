@@ -11,6 +11,20 @@
         --ok: #43c06e;
         --warn: #eda93f;
         --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+        /* Fixed editor stage height: decided by the viewport
+           only, never by the loaded media. ~42% of the viewport
+           height (portrait phones), capped so tablets / PCs do
+           not get an oversized stage. */
+        --stage-h: clamp(260px, 42vh, 540px);
+        --stage-h: clamp(260px, 42dvh, 540px);
+      }
+      /* Landscape phones: the viewport is short, so the stage
+         takes a larger share of it (still capped). */
+      @media (orientation: landscape) and (max-height: 500px) {
+        :root {
+          --stage-h: clamp(220px, 62vh, 420px);
+          --stage-h: clamp(220px, 62dvh, 420px);
+        }
       }
       * { box-sizing: border-box; }
       html, body { margin: 0; padding: 0; }
@@ -275,11 +289,54 @@
         opacity: .85;
       }
 
+      /* Editor drop zones occupy exactly the fixed stage height,
+         so loading a file does not change the display area size. */
+      #edDrop, #imDrop {
+        min-height: var(--stage-h);
+        display: flex; flex-direction: column;
+        align-items: center; justify-content: center;
+      }
+
+      /* ---------- fixed stage + pinch zoom (display only) ----------
+         The stage size depends on the viewport alone. Inside it,
+         .zoom-layer carries the pinch/pan transform and
+         .zoom-media is the contain-fitted media rectangle
+         (letterboxed, centred) sized from the media aspect by
+         JS. Zooming only transforms the layer; editing and
+         export never see it. */
+      .zoom-stage {
+        position: relative;
+        height: var(--stage-h);
+        overflow: hidden;
+        touch-action: none;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      .zoom-layer {
+        position: absolute; inset: 0;
+        transform-origin: 0 0;
+        will-change: transform;
+      }
+      .zoom-media { position: absolute; inset: 0; }
+      .zoom-stage.zoomed { cursor: grab; }
+      .zoom-stage.panning { cursor: grabbing; }
+
       /* ---------- editor (CapCut-style) ---------- */
-      .ed-stage { position: sticky; top: 10px; z-index: 6; }
-      .ed-stage .ed-video { margin-bottom: 0; box-shadow: 0 16px 36px rgba(0,0,0,.55); }
+      .ed-stage {
+        position: sticky; top: 10px; z-index: 6;
+        background: #000;
+        border-radius: 14px;
+        box-shadow: 0 16px 36px rgba(0,0,0,.55);
+      }
+      .ed-stage .ed-video {
+        position: absolute; inset: 0;
+        width: 100%; height: 100%;
+        object-fit: contain;
+        margin-bottom: 0; border-radius: 0;
+        background: transparent;
+      }
       .ed-export {
-        position: absolute; top: 10px; right: 10px;
+        position: absolute; top: 10px; right: 10px; z-index: 5;
         min-height: 40px; padding: 6px 20px;
         font-size: 13.5px; border-radius: 999px;
       }
@@ -350,6 +407,10 @@
         width: 68px; height: 68px; min-height: 68px; padding: 0; border-radius: 50%;
         background: rgba(12,12,14,.62); border: 1.5px solid rgba(255,255,255,.75); color: #fff; z-index: 3;
         backdrop-filter: blur(2px);
+        /* Visual only: taps land on the stage (tap play/pause,
+           double-tap zoom, pinch) even at the centre. The button
+           stays keyboard-activatable. */
+        pointer-events: none;
       }
       .ed-bigplay svg { width: 30px; height: 30px; fill: #fff; display: block; margin-left: 4px; }
       .ed-scrubtime {
@@ -447,29 +508,34 @@
 
       /* ---------- image editor ---------- */
       .im-stage {
-        position: relative;
         border-radius: 14px;
-        overflow: hidden;
         background:
           repeating-conic-gradient(rgba(255,255,255,.06) 0% 25%, rgba(255,255,255,.015) 0% 50%) 0 0 / 22px 22px,
           #101014;
         border: 1px solid rgba(255,255,255,.08);
-        touch-action: none;
-        user-select: none;
-        -webkit-user-select: none;
       }
-      .im-stage canvas { display: block; width: 100%; height: auto; }
+      /* Canvases fill the contain-fitted media box exactly, so
+         overlay percentages stay in image coordinates at any
+         zoom (the zoom transform is on the layer above). */
+      .im-stage canvas {
+        display: block;
+        position: absolute; inset: 0;
+        width: 100%; height: 100%;
+      }
       .im-sel {
         position: absolute;
-        border: 2px solid #fff;
-        box-shadow: 0 0 0 1px rgba(0,0,0,.5), inset 0 0 0 1px rgba(0,0,0,.25);
+        /* Counter-scaled by --zoom so the frame and handles keep
+           a constant on-screen size (and grab area) when zoomed. */
+        border: calc(2px / var(--zoom, 1)) solid #fff;
+        box-shadow: 0 0 0 calc(1px / var(--zoom, 1)) rgba(0,0,0,.5), inset 0 0 0 calc(1px / var(--zoom, 1)) rgba(0,0,0,.25);
         cursor: move;
         z-index: 3;
       }
       .im-handle {
-        position: absolute; width: 26px; height: 26px;
-        margin: -13px 0 0 -13px;
-        background: #fff; border: 1.5px solid rgba(0,0,0,.4);
+        position: absolute;
+        width: calc(26px / var(--zoom, 1)); height: calc(26px / var(--zoom, 1));
+        margin: calc(-13px / var(--zoom, 1)) 0 0 calc(-13px / var(--zoom, 1));
+        background: #fff; border: calc(1.5px / var(--zoom, 1)) solid rgba(0,0,0,.4);
         border-radius: 50%;
         box-shadow: 0 1px 5px rgba(0,0,0,.5);
         z-index: 4;
@@ -493,9 +559,11 @@
         line-height: 1.25;
       }
       .im-text-dot {
-        position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px;
+        position: absolute;
+        width: calc(14px / var(--zoom, 1)); height: calc(14px / var(--zoom, 1));
+        margin: calc(-7px / var(--zoom, 1)) 0 0 calc(-7px / var(--zoom, 1));
         border-radius: 50%; background: var(--accent-2);
-        border: 2px solid #fff; box-shadow: 0 1px 5px rgba(0,0,0,.55);
+        border: calc(2px / var(--zoom, 1)) solid #fff; box-shadow: 0 1px 5px rgba(0,0,0,.55);
         pointer-events: none; z-index: 3;
       }
       .im-meta { font-size: 12px; color: var(--muted); font-family: var(--mono); margin: 8px 2px 0; }
@@ -518,11 +586,10 @@
         padding: 10px 14px; font-family: inherit;
       }
       /* ---------- cut tool (iPhone Photos-style "切り取り") ---------- */
-      .im-cut-canvas { display: block; width: 100%; height: auto; }
       .im-cut-sel {
         position: absolute;
-        border: 2px solid #fff;
-        box-shadow: 0 0 0 9999px rgba(0,0,0,.58), inset 0 0 0 1px rgba(0,0,0,.25);
+        border: calc(2px / var(--zoom, 1)) solid #fff;
+        box-shadow: 0 0 0 9999px rgba(0,0,0,.58), inset 0 0 0 calc(1px / var(--zoom, 1)) rgba(0,0,0,.25);
         cursor: move;
         z-index: 3;
       }
@@ -530,9 +597,9 @@
         content: ""; position: absolute; pointer-events: none;
         background: rgba(255,255,255,.28);
       }
-      .im-cut-sel::before { left: 33.333%; top: 0; bottom: 0; width: 1px; box-shadow: 33.333% 0 0 rgba(255,255,255,0); border-left: 1px solid rgba(255,255,255,.18); }
-      .im-cut-grid-v { position: absolute; top: 0; bottom: 0; width: 1px; background: rgba(255,255,255,.22); pointer-events: none; }
-      .im-cut-grid-h { position: absolute; left: 0; right: 0; height: 1px; background: rgba(255,255,255,.22); pointer-events: none; }
+      .im-cut-sel::before { left: 33.333%; top: 0; bottom: 0; width: calc(1px / var(--zoom, 1)); box-shadow: 33.333% 0 0 rgba(255,255,255,0); border-left: calc(1px / var(--zoom, 1)) solid rgba(255,255,255,.18); }
+      .im-cut-grid-v { position: absolute; top: 0; bottom: 0; width: calc(1px / var(--zoom, 1)); background: rgba(255,255,255,.22); pointer-events: none; }
+      .im-cut-grid-h { position: absolute; left: 0; right: 0; height: calc(1px / var(--zoom, 1)); background: rgba(255,255,255,.22); pointer-events: none; }
       .im-cut-actions { display: flex; gap: 8px; flex-wrap: wrap; }
       .im-cut-actions > * { flex: 1 1 120px; }
       .im-cut-flip[aria-pressed="true"] { background: var(--grad); border: none; color: #fff; }

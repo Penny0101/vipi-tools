@@ -47,7 +47,7 @@
         // App version, shown at the right end of the tab bar so it
         // is always visible on every tab. Bump this one constant on
         // each release; the label renders as "v" + APP_VERSION.
-        var APP_VERSION = '0.0.8';
+        var APP_VERSION = '0.0.9';
 
         var $ = function (id) { return document.getElementById(id); };
         $('appVersion').textContent = 'v' + APP_VERSION;
@@ -3259,6 +3259,257 @@
         resetBtn.addEventListener('click', function () { if (!busy) resetAll(); });
 
         /* ============================================================
+           Fixed stage + pinch zoom (video / image editors)
+           The stage box is sized by CSS from the viewport only
+           (--stage-h); the media is contain-fitted into it
+           (letterboxed, centred) whatever its resolution or
+           aspect. Pinch / double-tap / Ctrl+wheel zoom and
+           one-finger pan only transform the display layer
+           (1x fit .. 8x) — editing coordinates and export are
+           unaffected. Pointer handling runs in the capture phase
+           so a second finger can take over as a pinch before the
+           editor's own one-finger handlers see it; a claimed
+           single finger (image editing gestures) is left to the
+           editor, whose coordinate conversion reads the canvas's
+           transformed bounding rect and therefore already
+           includes the zoom.
+           ============================================================ */
+        function makeStageZoom(opts) {
+          var stage = opts.stage, layer = opts.layer, mediaBox = opts.mediaBox;
+          var scale = 1, tx = 0, ty = 0;
+          var fit = { x: 0, y: 0, w: 0, h: 0, sw: 0, sh: 0 };
+          var pointers = {}, pointerCount = 0;
+          var mode = null; // 'single' | 'pinch' | 'dead'
+          var single = null, pinch = null, claimed = false;
+          var lastTap = null, tapTimer = 0;
+
+          function clampPan() {
+            if (scale <= 1.0001) { scale = 1; tx = 0; ty = 0; return; }
+            if (!fit.sw || !fit.sh) return;
+            var w = fit.w * scale, h = fit.h * scale;
+            var left = tx + fit.x * scale, top = ty + fit.y * scale;
+            // Keep the media covering the stage where it is
+            // larger than the stage (with a small overscroll
+            // margin so edge handles stay grabbable); centre it
+            // where it is smaller, so it can never be panned away.
+            var M = 16;
+            left = w <= fit.sw ? (fit.sw - w) / 2 : Math.min(M, Math.max(fit.sw - w - M, left));
+            top = h <= fit.sh ? (fit.sh - h) / 2 : Math.min(M, Math.max(fit.sh - h - M, top));
+            tx = left - fit.x * scale;
+            ty = top - fit.y * scale;
+          }
+          function apply() {
+            clampPan();
+            layer.style.transform = 'translate(' + tx + 'px,' + ty + 'px) scale(' + scale + ')';
+            stage.style.setProperty('--zoom', String(scale));
+            stage.classList.toggle('zoomed', scale > 1.001);
+          }
+          function layout() {
+            var sw = stage.clientWidth, sh = stage.clientHeight;
+            if (!sw || !sh) return; // hidden tab: keep state, RO refires when shown
+            var aspect = opts.getAspect ? opts.getAspect() : 0;
+            if (!aspect || !isFinite(aspect) || aspect <= 0) aspect = sw / sh;
+            var w = sw, h = w / aspect;
+            if (h > sh) { h = sh; w = h * aspect; }
+            fit = { x: (sw - w) / 2, y: (sh - h) / 2, w: w, h: h, sw: sw, sh: sh };
+            mediaBox.style.left = fit.x + 'px';
+            mediaBox.style.top = fit.y + 'px';
+            mediaBox.style.width = fit.w + 'px';
+            mediaBox.style.height = fit.h + 'px';
+            mediaBox.style.right = 'auto';
+            mediaBox.style.bottom = 'auto';
+            apply();
+          }
+          function zoomAt(fx, fy, next) {
+            layout();
+            next = Math.max(1, Math.min(8, next));
+            var cx = (fx - tx) / scale, cy = (fy - ty) / scale;
+            scale = next;
+            tx = fx - cx * scale;
+            ty = fy - cy * scale;
+            apply();
+          }
+          function reset() {
+            scale = 1; tx = 0; ty = 0;
+            lastTap = null;
+            clearTimeout(tapTimer);
+            layer.style.transform = 'translate(0px,0px) scale(1)';
+            stage.style.setProperty('--zoom', '1');
+            stage.classList.remove('zoomed');
+            stage.classList.remove('panning');
+            layout();
+          }
+          function stagePos(e) {
+            var r = stage.getBoundingClientRect();
+            return { x: e.clientX - r.left, y: e.clientY - r.top };
+          }
+          function isControl(e) {
+            return !!(e.target && e.target.closest && e.target.closest('button, a, input, select, label'));
+          }
+          function pointerPts() {
+            return Object.keys(pointers).map(function (k) { return pointers[k]; });
+          }
+
+          stage.addEventListener('pointerdown', function (e) {
+            if (isControl(e)) return;
+            if (e.pointerType === 'mouse' && e.button !== 0) return;
+            if (pointers[e.pointerId]) return;
+            layout();
+            pointers[e.pointerId] = stagePos(e);
+            pointerCount++;
+            if (pointerCount === 2) {
+              // Pinch takes over: cancel any one-finger edit /
+              // pending tap, and keep this pointer away from the
+              // editor's own handlers.
+              mode = 'pinch';
+              claimed = false;
+              clearTimeout(tapTimer);
+              lastTap = null;
+              if (opts.onPinchStart) opts.onPinchStart();
+              var pts = pointerPts();
+              pinch = {
+                d: Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y),
+                midX: (pts[0].x + pts[1].x) / 2,
+                midY: (pts[0].y + pts[1].y) / 2,
+                scale: scale, tx: tx, ty: ty
+              };
+              try { stage.setPointerCapture(e.pointerId); } catch (err) {}
+              stage.classList.add('panning');
+              e.preventDefault();
+              e.stopPropagation();
+              return;
+            }
+            if (pointerCount > 2) {
+              mode = 'dead';
+              e.preventDefault();
+              e.stopPropagation();
+              return;
+            }
+            mode = 'single';
+            claimed = opts.claimSingle ? !!opts.claimSingle(e) : false;
+            if (opts.onFirstPointerDown) opts.onFirstPointerDown(e, claimed);
+            var p = pointers[e.pointerId];
+            single = { id: e.pointerId, x: p.x, y: p.y, tx: tx, ty: ty, time: Date.now(), moved: false };
+            if (!claimed) {
+              try { stage.setPointerCapture(e.pointerId); } catch (err) {}
+              e.preventDefault();
+            }
+          }, true);
+
+          stage.addEventListener('pointermove', function (e) {
+            if (!pointers[e.pointerId]) return;
+            pointers[e.pointerId] = stagePos(e);
+            if (mode === 'pinch') {
+              if (!pinch || pointerCount < 2) return;
+              var pts = pointerPts();
+              var d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+              var midX = (pts[0].x + pts[1].x) / 2, midY = (pts[0].y + pts[1].y) / 2;
+              if (pinch.d > 0) {
+                // Zoom about the moving midpoint: the content
+                // point under the starting midpoint stays under
+                // the current midpoint (zoom + pan in one).
+                var next = Math.max(1, Math.min(8, pinch.scale * d / pinch.d));
+                var cx = (pinch.midX - pinch.tx) / pinch.scale;
+                var cy = (pinch.midY - pinch.ty) / pinch.scale;
+                scale = next;
+                tx = midX - cx * scale;
+                ty = midY - cy * scale;
+                apply();
+              }
+              e.preventDefault();
+              return;
+            }
+            if (mode === 'single' && single && e.pointerId === single.id) {
+              var p = pointers[e.pointerId];
+              var dx = p.x - single.x, dy = p.y - single.y;
+              if (Math.hypot(dx, dy) > 10) single.moved = true;
+              if (!claimed && scale > 1 && single.moved) {
+                tx = single.tx + dx;
+                ty = single.ty + dy;
+                stage.classList.add('panning');
+                apply();
+                e.preventDefault();
+              }
+            }
+          });
+
+          function endPointer(e) {
+            if (!pointers[e.pointerId]) return;
+            delete pointers[e.pointerId];
+            pointerCount--;
+            if (mode === 'pinch' || mode === 'dead') {
+              // The remaining finger must not jump into a pan or
+              // an edit: the gesture is dead until all fingers lift.
+              if (pointerCount === 0) {
+                mode = null; pinch = null; single = null;
+                stage.classList.remove('panning');
+              } else {
+                mode = 'dead';
+              }
+              return;
+            }
+            if (mode !== 'single' || !single || e.pointerId !== single.id) return;
+            var start = single;
+            mode = null; single = null; claimed = false;
+            stage.classList.remove('panning');
+            if (e.type === 'pointercancel') return;
+            var p = stagePos(e);
+            var quick = Date.now() - start.time < 500;
+            var still = Math.hypot(p.x - start.x, p.y - start.y) < 12;
+            if (!quick || !still) { lastTap = null; return; }
+            var now = Date.now();
+            if (lastTap && now - lastTap.time < 350 &&
+                Math.hypot(p.x - lastTap.x, p.y - lastTap.y) < 48) {
+              // Double-tap: fit <-> 2.5x about the tap point.
+              clearTimeout(tapTimer);
+              lastTap = null;
+              if (scale > 1.01) reset();
+              else zoomAt(p.x, p.y, 2.5);
+              return;
+            }
+            lastTap = { x: p.x, y: p.y, time: now };
+            clearTimeout(tapTimer);
+            if (opts.onTap) {
+              // Delayed so a double-tap zoom does not also fire
+              // the single-tap action (video play/pause).
+              tapTimer = setTimeout(function () { lastTap = null; opts.onTap(); }, 320);
+            } else {
+              tapTimer = setTimeout(function () { lastTap = null; }, 400);
+            }
+          }
+          stage.addEventListener('pointerup', endPointer);
+          stage.addEventListener('pointercancel', endPointer);
+
+          // PC: Ctrl/Cmd + wheel zooms about the cursor; plain
+          // wheel keeps scrolling the page.
+          stage.addEventListener('wheel', function (e) {
+            if (!e.ctrlKey && !e.metaKey) return;
+            e.preventDefault();
+            var p = stagePos(e);
+            var dy = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1);
+            zoomAt(p.x, p.y, scale * Math.exp(-dy * 0.0015));
+          }, { passive: false });
+          // Safari's proprietary pinch must not zoom the page.
+          ['gesturestart', 'gesturechange'].forEach(function (ev) {
+            stage.addEventListener(ev, function (e) { e.preventDefault(); });
+          });
+
+          if (window.ResizeObserver) {
+            new ResizeObserver(function () { layout(); }).observe(stage);
+          }
+          window.addEventListener('resize', layout);
+          window.addEventListener('orientationchange', layout);
+          layout();
+
+          return {
+            reset: reset,
+            refresh: layout,
+            zoomAt: zoomAt,
+            getScale: function () { return scale; }
+          };
+        }
+
+        /* ============================================================
            Video editor tab
            Shares EVERYTHING with the converter: the same FFmpeg
            instance (loadFFmpeg / engine cache / preload), the same
@@ -3288,6 +3539,7 @@
 
         var edDrop = $('edDrop'), edFileInput = $('edFileInput');
         var edPanel = $('edPanel'), edVideo = $('edVideo'), edPreviewError = $('edPreviewError');
+        var edZoom = null; // fixed-stage pinch zoom, set up with the transport below
         var edErrorBox = $('edErrorBox');
         var edProgressPanel = $('edProgressPanel'), edProgressTitle = $('edProgressTitle');
         var edBarFill = $('edBarFill'), edStatusText = $('edStatusText'), edStatusSub = $('edStatusSub');
@@ -3920,13 +4172,28 @@
           });
         });
 
-        /* ---- preview tap play/pause + big play overlay + frame step ---- */
+        /* ---- preview tap play/pause + big play overlay + frame step ----
+           Stage gestures: tap = play/pause (small movement only,
+           delayed briefly so double-tap can zoom instead),
+           pinch / double-tap / Ctrl+wheel = display zoom,
+           one-finger drag while zoomed = pan. The big play
+           overlay is pointer-events:none and stays centred on
+           the stage, outside the zoom layer. */
         function edTogglePlay() {
           if (!edFile) return;
           if (edVideo.paused) { edVideo.play().catch(function () {}); }
           else { try { edVideo.pause(); } catch (e) {} }
         }
-        edVideo.addEventListener('click', edTogglePlay);
+        edZoom = makeStageZoom({
+          stage: $('edStage'),
+          layer: $('edZoomLayer'),
+          mediaBox: $('edMediaBox'),
+          getAspect: function () {
+            return (edVideo.videoWidth && edVideo.videoHeight)
+              ? edVideo.videoWidth / edVideo.videoHeight : 0;
+          },
+          onTap: edTogglePlay
+        });
         edBigPlay.addEventListener('click', edTogglePlay);
         function edStep(d) {
           if (!edDuration) return;
@@ -4192,6 +4459,7 @@
         });
         edVideo.addEventListener('loadedmetadata', function () {
           edPreviewError.classList.add('hidden');
+          if (edZoom) edZoom.refresh(); // contain-fit to the real aspect
           var d = edVideo.duration;
           if (!isFinite(d) || d <= 0) return; // duration comes from the export probe instead
           edDuration = d;
@@ -4237,6 +4505,7 @@
           }
           edCleanupResult();
           if (edURL) { URL.revokeObjectURL(edURL); edURL = null; }
+          if (edZoom) edZoom.reset();
           edFile = file;
           edExt = ext;
           edDuration = 0;
@@ -4790,6 +5059,7 @@
            the result panel's 別の動画を編集 button) ---- */
         function edResetToDrop() {
           try { edVideo.pause(); } catch (e) {}
+          if (edZoom) edZoom.reset();
           edCleanupResult();
           if (edURL) { URL.revokeObjectURL(edURL); edURL = null; }
           edFile = null;
@@ -4847,6 +5117,8 @@
         var imDrop = $('imDrop'), imFileInput = $('imFileInput');
         var imPanel = $('imPanel'), imStage = $('imStage'), imCanvas = $('imCanvas');
         var imCtx = imCanvas.getContext('2d');
+        var imZoom = null; // fixed-stage pinch zoom, set up with the stage handlers below
+        var imZoomSnap = null; // edit state at first finger down, restored if a pinch takes over
         var imSelBox = $('imSelBox'), imTextDot = $('imTextDot'), imTextPrev = $('imTextPrev');
         var imMeta = $('imMeta'), imErrorBox = $('imErrorBox');
         var imUndoBtn = $('imUndoBtn');
@@ -4959,12 +5231,14 @@
           if (!keepFilterPreview) { imCanvas.style.filter = ''; imAdjPreviewSrc = null; }
           imSaveDirty = true;
           imMeta.textContent = (imFile ? imFile.name + ' · ' : '') + imCanvas.width + ' × ' + imCanvas.height + ' px · ' + (imSaveFormat === 'jpeg' ? 'JPEG' : 'PNG') + 'で保存';
+          if (imZoom) imZoom.refresh(); // aspect may have changed (cut / undo)
           imRenderSel();
           imRenderTextPrev();
         }
 
         /* ---- file loading ---- */
         function imDrawLoaded(source, sw, sh) {
+          if (imZoom) imZoom.reset();
           imCanvas.width = sw; imCanvas.height = sh;
           imCtx.drawImage(source, 0, 0, sw, sh);
           imUndoStack = [];
@@ -5085,6 +5359,7 @@
               imCanvas.classList.remove('hidden');
             }
           }
+          if (imZoom) imZoom.refresh(); // cut canvas aspect may differ
           imRenderSel();
           imRenderTextPrev();
         }
@@ -5192,10 +5467,14 @@
             } else if (imCutDrag.kind === 'resize') {
               var sr = imCutDrag.start, dr = imCutDrag.dir;
               var rx1 = sr.x, ry1 = sr.y, rx2 = sr.x + sr.w, ry2 = sr.y + sr.h;
-              if (dr.indexOf('w') !== -1) rx1 = Math.min(pc2.x, rx2 - 8);
-              if (dr.indexOf('e') !== -1) rx2 = Math.max(pc2.x, rx1 + 8);
-              if (dr.indexOf('n') !== -1) ry1 = Math.min(pc2.y, ry2 - 8);
-              if (dr.indexOf('s') !== -1) ry2 = Math.max(pc2.y, ry1 + 8);
+              // Delta-based: the edge moves by exactly the drag
+              // distance, so grabbing a handle off-centre (or at
+              // any zoom) does not make the frame jump.
+              var cdx = pc2.x - imCutDrag.pt.x, cdy = pc2.y - imCutDrag.pt.y;
+              if (dr.indexOf('w') !== -1) rx1 = Math.min(sr.x + cdx, rx2 - 8);
+              if (dr.indexOf('e') !== -1) rx2 = Math.max(sr.x + sr.w + cdx, rx1 + 8);
+              if (dr.indexOf('n') !== -1) ry1 = Math.min(sr.y + cdy, ry2 - 8);
+              if (dr.indexOf('s') !== -1) ry2 = Math.max(sr.y + sr.h + cdy, ry1 + 8);
               rx1 = Math.max(0, rx1); ry1 = Math.max(0, ry1);
               rx2 = Math.min(TW, rx2); ry2 = Math.min(TH, ry2);
               imCutRect = { x: rx1, y: ry1, w: rx2 - rx1, h: ry2 - ry1 };
@@ -5224,10 +5503,13 @@
           } else if (imDrag.kind === 'resize') {
             var s1 = imDrag.start, d = imDrag.dir;
             var x1 = s1.x, y1 = s1.y, x2 = s1.x + s1.w, y2 = s1.y + s1.h;
-            if (d.indexOf('w') !== -1) x1 = Math.min(p.x, x2 - 4);
-            if (d.indexOf('e') !== -1) x2 = Math.max(p.x, x1 + 4);
-            if (d.indexOf('n') !== -1) y1 = Math.min(p.y, y2 - 4);
-            if (d.indexOf('s') !== -1) y2 = Math.max(p.y, y1 + 4);
+            // Delta-based, same as the cut frame: no jump when
+            // the handle is grabbed off-centre or while zoomed.
+            var rdx = p.x - imDrag.pt.x, rdy = p.y - imDrag.pt.y;
+            if (d.indexOf('w') !== -1) x1 = Math.min(s1.x + rdx, x2 - 4);
+            if (d.indexOf('e') !== -1) x2 = Math.max(s1.x + s1.w + rdx, x1 + 4);
+            if (d.indexOf('n') !== -1) y1 = Math.min(s1.y + rdy, y2 - 4);
+            if (d.indexOf('s') !== -1) y2 = Math.max(s1.y + s1.h + rdy, y1 + 4);
             imSel = { x: x1, y: y1, w: x2 - x1, h: y2 - y1 };
             imClampSel();
           }
@@ -5242,6 +5524,63 @@
         }
         imStage.addEventListener('pointerup', imEndDrag);
         imStage.addEventListener('pointercancel', imEndDrag);
+
+        /* ---- fixed-stage pinch zoom (display only) ----
+           One finger keeps doing the current tool's edit wherever
+           the tool has a stage gesture (cut frame/handles, region
+           selection, text position); elsewhere — adjust / blur
+           tools, or outside the cut frame — a one-finger drag
+           pans while zoomed. Two fingers always pinch-zoom (and
+           pan by their midpoint), cancelling and reverting any
+           one-finger edit that had just started. Edit handlers
+           convert through the canvas's transformed bounding
+           rect, so image coordinates stay exact at any zoom;
+           handles are counter-scaled in CSS (--zoom) to keep a
+           constant on-screen grab size. */
+        function imCopyRect(r) { return r ? { x: r.x, y: r.y, w: r.w, h: r.h } : null; }
+        imZoom = makeStageZoom({
+          stage: imStage,
+          layer: $('imZoomLayer'),
+          mediaBox: $('imMediaBox'),
+          getAspect: function () {
+            var c = (imTool === 'cut' && !imCutCanvas.classList.contains('hidden'))
+              ? imCutCanvas : imCanvas;
+            return (c.width && c.height) ? c.width / c.height : 0;
+          },
+          claimSingle: function (e) {
+            if (!imFile) return false;
+            if (imTool === 'text' || imTool === 'region') return true;
+            if (imTool === 'cut') {
+              if (!imCutRect) return false;
+              var t = e.target;
+              if (t && t.classList && t.classList.contains('im-handle') && t.parentNode === imCutBox) return true;
+              var p = imCutEventPos(e);
+              return p.x >= imCutRect.x && p.x <= imCutRect.x + imCutRect.w &&
+                     p.y >= imCutRect.y && p.y <= imCutRect.y + imCutRect.h;
+            }
+            return false; // adjust / blur: drag pans while zoomed
+          },
+          onFirstPointerDown: function () {
+            imZoomSnap = {
+              sel: imCopyRect(imSel),
+              cut: imCopyRect(imCutRect),
+              text: imTextPos ? { x: imTextPos.x, y: imTextPos.y } : null
+            };
+          },
+          onPinchStart: function () {
+            imDrag = null;
+            imCutDrag = null;
+            if (imZoomSnap) {
+              imSel = imZoomSnap.sel;
+              if (imZoomSnap.cut) imCutRect = imZoomSnap.cut;
+              imTextPos = imZoomSnap.text;
+              imZoomSnap = null;
+            }
+            imRenderSel();
+            imRenderTextPrev();
+            if (typeof imCutRenderBox === 'function') imCutRenderBox();
+          }
+        });
 
         $('imRegionClear').addEventListener('click', function () { imSel = null; imRenderSel(); });
 
@@ -5383,6 +5722,7 @@
             imCutRect.w = Math.min(imCutRect.w, imCutTransformed.width - imCutRect.x);
             imCutRect.h = Math.min(imCutRect.h, imCutTransformed.height - imCutRect.y);
           }
+          if (imZoom) imZoom.refresh(); // transformed aspect may differ
           imCutRenderBox();
         }
         function imCutSchedulePreview() {
@@ -5955,6 +6295,7 @@
 
         /* ---- full reset back to the drop screen ---- */
         function imResetToDrop() {
+          if (imZoom) imZoom.reset();
           imFile = null;
           imSel = null;
           imDrag = null;
