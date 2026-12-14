@@ -47,7 +47,7 @@
         // App version, shown at the right end of the tab bar so it
         // is always visible on every tab. Bump this one constant on
         // each release; the label renders as "v" + APP_VERSION.
-        var APP_VERSION = '0.1.0';
+        var APP_VERSION = '0.1.1';
 
         var $ = function (id) { return document.getElementById(id); };
         $('appVersion').textContent = 'v' + APP_VERSION;
@@ -1243,7 +1243,7 @@
             var srcVBps = info.video.bitrate || (info.overallBitrate ? Math.max(0, info.overallBitrate - aBps) : 0);
             if (srcVBps > 0) vBps = Math.min(vBps, srcVBps * 1.02);
             est = (vBps + aBps) * dur / 8;
-            low = est * 0.65; high = est * 1.5;
+            low = est * 0.6; high = est * 1.65;
           }
           return { est: est, low: low, high: high, target: target, dims: dims, fps: fps, aBps: aBps };
         }
@@ -4538,11 +4538,12 @@
         var edTlContent = $('edTlContent'), edRuler = $('edRuler');
         var edBigPlay = $('edBigPlay'), edScrubTimeEl = $('edScrubTime');
         var edPps = 0, edFitPps = 0, edTlTx = 0, edStripTimer = null;
-        var edTlW = 0, edLastClock = ''; // cached layout width + clock text (no layout read per frame)
+        var edTlW = 0, edPadV = 0, edLastClock = ''; // cached layout width/pad + clock text (no layout read per frame)
         var edScrubbing = false, edHistPendingSplit = null, edPendingSnap = null;
         var edScrubLastSeek = 0, edScrubPendingEt = null; // scrub seek throttle (heavy files)
+        var edScrubTargetEt = null; // finger position during scrub: the timeline follows this, not the (lagging) video clock
 
-        function edPad() { return edTlInner.clientWidth / 2; }
+        function edPad() { return edPadV || edTlInner.clientWidth / 2; }
         function edX(t) { return edPad() + t * edPps; }
         function edContentW() { return edPad() * 2 + edEditDuration() * edPps; }
         // Client x -> EDIT time under that point.
@@ -4573,6 +4574,7 @@
         function edLayoutTimeline() {
           if (!edDuration || !edPps) return;
           edTlW = edTlInner.clientWidth;
+          edPadV = edTlW / 2;
           var w = edContentW();
           edTlContent.style.width = w + 'px';
           edRuler.style.width = w + 'px';
@@ -4591,6 +4593,14 @@
           edRenderRuler();
           edSyncTimeline();
         }
+        var edResizeRaf = 0;
+        window.addEventListener('resize', function () {
+          if (!edDuration || edResizeRaf) return;
+          edResizeRaf = requestAnimationFrame(function () {
+            edResizeRaf = 0;
+            edLayoutTimeline();
+          });
+        });
         function edSetZoom(pps, rebuildStrip) {
           if (!edDuration) return;
           var min = edFitPps || 2;
@@ -4737,7 +4747,12 @@
         }
         function edSyncPlayhead() {
           var t = edVideo.currentTime || 0;
-          var et = edSegs.length ? edSourceToEdit(t) : 0;
+          // While scrubbing, the timeline and clock follow the
+          // finger (edScrubTargetEt) immediately; the video clock
+          // only catches up as throttled seeks land, and keying
+          // the transform off it made dragging feel stuck.
+          var et = (edScrubbing && edScrubTargetEt != null) ? edScrubTargetEt
+            : (edSegs.length ? edSourceToEdit(t) : 0);
           var clockTxt = edFmtT(et);
           if (clockTxt !== edLastClock) { edLastClock = clockTxt; edCurTime.textContent = clockTxt; }
           // Preview follows the segment under the playhead: crossing
@@ -4751,9 +4766,9 @@
             // content layer scrolls so that x(edit time) sits
             // under it.
             edTlTx = (edTlW || edTlInner.clientWidth) / 2 - edX(et);
-            edTlContent.style.transform = 'translateX(' + edTlTx + 'px)';
+            edTlContent.style.transform = 'translate3d(' + edTlTx + 'px,0,0)';
           }
-          if (edScrubbing) edScrubTimeEl.textContent = edFmtT(edScrubPendingEt != null ? edScrubPendingEt : et);
+          if (edScrubbing) edScrubTimeEl.textContent = edFmtT(edScrubTargetEt != null ? edScrubTargetEt : et);
         }
         edVideo.addEventListener('timeupdate', edSyncPlayhead);
         edVideo.addEventListener('seeked', edSyncPlayhead);
@@ -4812,6 +4827,7 @@
           } else {
             edDragMode = 'scrub';
             edDragStartT = edSourceToEdit(edVideo.currentTime || 0);
+            edScrubTargetEt = edDragStartT;
             edScrubbing = true;
             edScrubTimeEl.classList.remove('hidden');
             edScrubTimeEl.textContent = edFmtT(edDragStartT);
@@ -4841,6 +4857,7 @@
             // and issued on release.
             var et = edDragStartT + (edDragStartX - e.clientX) / (edPps || 1);
             et = Math.max(0, Math.min(edEditDuration(), et));
+            edScrubTargetEt = et;
             var now = performance.now();
             if (!edVideo.seeking && now - edScrubLastSeek >= 80) {
               edScrubLastSeek = now;
@@ -4910,7 +4927,9 @@
           }
           edDragMode = null;
           edScrubbing = false;
+          edScrubTargetEt = null;
           edScrubTimeEl.classList.add('hidden');
+          edSyncPlayhead();
         }
         ['pointerup', 'pointercancel'].forEach(function (ev) {
           edTlInner.addEventListener(ev, edEndPointer);
@@ -5105,15 +5124,26 @@
           }
           return !edVideo.paused && !edVideo.ended;
         }
-        function edGuardLoop() {
+        // One rAF loop drives both the deleted-gap guard and the
+        // playhead/timeline motion while playing. timeupdate
+        // alone fires ~4x/s, which made the scrolling timeline
+        // step visibly; per-frame sync keeps it smooth. The
+        // loop stops itself when playback pauses or ends.
+        function edPlayheadLoop() {
           edGuardRaf = 0;
-          if (edGuardCheck()) edGuardRaf = requestAnimationFrame(edGuardLoop);
+          if (!edDuration || !edSegs.length || edVideo.paused || edVideo.ended) return;
+          edGuardCheck();
+          if (edVideo.paused || edVideo.ended) return;
+          edSyncPlayhead();
+          edGuardRaf = requestAnimationFrame(edPlayheadLoop);
         }
-        edVideo.addEventListener('play', function () {
+        function edStartPlayheadLoop() {
           if (!edDuration || !edSegs.length) return;
           edEnsurePlayheadKept();
-          if ((edHasGaps() || edLoop) && !edGuardRaf) edGuardRaf = requestAnimationFrame(edGuardLoop);
-        });
+          if (!edGuardRaf) edGuardRaf = requestAnimationFrame(edPlayheadLoop);
+        }
+        edVideo.addEventListener('play', edStartPlayheadLoop);
+        edVideo.addEventListener('playing', edStartPlayheadLoop);
         // Backup for throttled rAF (background tab): timeupdate
         // still gets a check in, just at a coarser grain.
         edVideo.addEventListener('timeupdate', function () {
