@@ -47,7 +47,7 @@
         // App version, shown at the right end of the tab bar so it
         // is always visible on every tab. Bump this one constant on
         // each release; the label renders as "v" + APP_VERSION.
-        var APP_VERSION = '0.0.9';
+        var APP_VERSION = '0.0.10';
 
         var $ = function (id) { return document.getElementById(id); };
         $('appVersion').textContent = 'v' + APP_VERSION;
@@ -3557,11 +3557,16 @@
 
         var ED_OK_EXT = ['mp4', 'mov', 'm4v', 'ts', 'm2ts', 'mts', 'mpg', 'mpeg', 'vob', 'm2v', 'webm', 'mkv', 'avi', '3gp'];
         var edFile = null, edExt = '', edURL = null, edDuration = 0;
-        var edLoop = true;
-        var edSplits = [];        // sorted split times (sec)
-        var edSplitHistory = [];  // split times in the order they were added (for undo)
-        var edDeletedSegs = {};   // segment index -> true (indices in the CURRENT segmentation)
-        var edSegSettings = [];   // per-segment {bright,contrast,sat,temp,sharp,speed}, index-aligned with segments
+        var edLoop = false; // loop is opt-in; playback stops at the end by default
+        /* Kept segments ONLY, in timeline order: [{start, end,
+           setting}] in SOURCE seconds. Deleting a segment removes
+           it from this list, so it disappears from the timeline,
+           the preview and playback at once; Undo restores it.
+           The timeline lays these out packed with no gaps, and
+           every on-screen time is EDIT time (cumulative kept
+           length), converted to/from source time in one place
+           (edEditToSource / edSourceToEdit). */
+        var edSegs = [];
         var edPreviewSegIdx = -1; // segment index currently applied to the preview
         var edSelectedSeg = -1;   // selected segment index, -1 = none
         var edExporting = false, edCancelled = false, edRunId = 0;
@@ -3590,49 +3595,54 @@
         function edCheckCancel() { if (edCancelled) throw new Error('__cancelled__'); }
 
         /* ---- per-segment settings model ----
-           Each segment (interval between split bounds) owns its
-           own {bright,contrast,sat,temp,sharp,speed}. The array is
-           index-aligned with edSegBounds()-1. Split add duplicates
-           the parent setting to both children; split remove keeps
-           the LEFT setting; split drag moves no settings (they stay
-           attached to their side). Deleted segments keep theirs. */
+           Each kept segment owns its own
+           {bright,contrast,sat,temp,sharp,speed} in seg.setting.
+           Split duplicates the parent setting to both children;
+           boundary drag moves no settings (they stay attached to
+           their side). */
         function edDefSeg() { return { bright: 0, contrast: 0, sat: 0, temp: 0, sharp: 0, speed: 1 }; }
-        function edCopySeg(s) { return { bright: s.bright || 0, contrast: s.contrast || 0, sat: s.sat || 0, temp: s.temp || 0, sharp: s.sharp || 0, speed: (s.speed && isFinite(s.speed)) ? s.speed : 1 }; }
-        function edEnsureSegSettings() {
-          var n = (typeof edSegCount === 'function') ? edSegCount() : 1;
-          if (!Array.isArray(edSegSettings)) edSegSettings = [];
-          while (edSegSettings.length < n) edSegSettings.push(edDefSeg());
-          if (edSegSettings.length > n) edSegSettings.length = n;
-          for (var i = 0; i < edSegSettings.length; i++) if (!edSegSettings[i]) edSegSettings[i] = edDefSeg();
+        function edCopySeg(s) { s = s || {}; return { bright: s.bright || 0, contrast: s.contrast || 0, sat: s.sat || 0, temp: s.temp || 0, sharp: s.sharp || 0, speed: (s.speed && isFinite(s.speed)) ? s.speed : 1 }; }
+        function edMakeSeg(start, end, setting) { return { start: start, end: end, setting: edCopySeg(setting || edDefSeg()) }; }
+        function edCopySegs(segs) {
+          return (segs || []).map(function (g) { return edMakeSeg(g.start, g.end, g.setting); });
         }
+        function edEnsureSegSettings() {
+          if (!Array.isArray(edSegs)) edSegs = [];
+          for (var i = 0; i < edSegs.length; i++) {
+            if (!edSegs[i].setting) edSegs[i].setting = edDefSeg();
+          }
+        }
+        var edFallbackSetting = edDefSeg(); // before any file loads
         function edSegSetting(idx) {
           edEnsureSegSettings();
+          if (!edSegs.length) return edFallbackSetting;
           if (idx == null || idx < 0) idx = 0;
-          if (idx >= edSegSettings.length) idx = edSegSettings.length - 1;
-          return edSegSettings[idx];
+          if (idx >= edSegs.length) idx = edSegs.length - 1;
+          return edSegs[idx].setting;
         }
         function edSelIdx() {
           var n = edSegCount();
           if (edSelectedSeg >= 0 && edSelectedSeg < n) return edSelectedSeg;
-          var idx = edDuration ? edSegIndexAt(edVideo.currentTime || 0) : 0;
+          var idx = (edDuration && n) ? edSegIndexAt(edVideo.currentTime || 0) : 0;
           edSelectedSeg = idx;
           return idx;
         }
-        function edPreviewIdx() { return edDuration ? edSegIndexAt(edVideo.currentTime || 0) : edSelIdx(); }
+        function edPreviewIdx() { return (edDuration && edSegs.length) ? edSegIndexAt(edVideo.currentTime || 0) : edSelIdx(); }
         function edSegAdjIsDefault(s) { return !s || (s.bright === 0 && s.contrast === 0 && s.sat === 0 && s.temp === 0 && s.sharp === 0); }
         function edSegIsModified(s) { return !!s && (!edSegAdjIsDefault(s) || s.speed !== 1); }
         function edAllSegsDefault() {
           edEnsureSegSettings();
-          for (var i = 0; i < edSegSettings.length; i++) if (edSegIsModified(edSegSettings[i])) return false;
+          for (var i = 0; i < edSegs.length; i++) if (edSegIsModified(edSegs[i].setting)) return false;
           return true;
         }
         function edSegRangeText(idx) {
-          var b = edSegBounds();
-          if (!b.length || idx < 0 || idx >= b.length - 1) return '';
-          return '区間 ' + (idx + 1) + ' · ' + edFmtT(b[idx]) + ' – ' + edFmtT(b[idx + 1]);
+          // Edit-time range, matching the timeline the user sees.
+          if (idx < 0 || idx >= edSegs.length) return '';
+          var a = edSegEditStart(idx);
+          return '区間 ' + (idx + 1) + ' · ' + edFmtT(a) + ' – ' + edFmtT(a + edSegLen(idx));
         }
         function edUpdateSegTargetInfo() {
-          var eff = (edSelectedSeg >= 0 && edSelectedSeg < edSegCount()) ? edSelectedSeg : (edDuration ? edSegIndexAt(edVideo.currentTime || 0) : 0);
+          var eff = (edSelectedSeg >= 0 && edSelectedSeg < edSegCount()) ? edSelectedSeg : ((edDuration && edSegs.length) ? edSegIndexAt(edVideo.currentTime || 0) : 0);
           var txt = edDuration ? edSegRangeText(eff) : '';
           var aEl = $('edAdjSegInfo'); if (aEl) aEl.textContent = txt;
           var sEl = $('edSpeedSegInfo'); if (sEl) sEl.textContent = txt;
@@ -3840,11 +3850,10 @@
         /* ============================================================
            CapCut-style timeline / transport / tool panels
            The timeline is the primary control: the filmstrip,
-           playhead, split markers / segment overlays and the
-           delete zone. There is NO trim anymore: editing always
-           targets the whole video (0..duration); splitting at the
-           playhead creates segments, and deleting segments (plus
-           the optional cut-delete range) is what export removes.
+           playhead, boundary markers and segment overlays. It
+           shows ONLY the kept segments, packed with no gaps in
+           edit time; deleting a segment removes it from the
+           timeline, preview, playback and export alike.
            ============================================================ */
         var edTlInner = $('edTlInner'), edStrip = $('edStrip');
         var edSegLayer = $('edSegLayer'), edSplitLayer = $('edSplitLayer');
@@ -3857,76 +3866,121 @@
         var edTool = 'none';
         var edDrag = null;
 
-        function edPct(t) { return edDuration > 0 ? Math.max(0, Math.min(100, t / edDuration * 100)) : 0; }
 
-        /* ---- split / segment model ----
-           Segments are the intervals between consecutive bounds
-           [0, ...edSplits, duration]. edDeletedSegs is keyed by
-           segment INDEX, so whenever the split set changes the
-           deleted flags are remapped by time overlap (a segment
-           stays deleted when its midpoint was inside a segment
-           that was deleted before the change). */
-        function edSegBounds() {
-          var b = [0];
-          edSplits.slice().sort(function (a, c) { return a - c; }).forEach(function (t) { b.push(t); });
-          b.push(edDuration);
-          return b;
+        /* ---- segment model: kept segments packed, edit time ----
+           edSegs holds ONLY the kept segments (source seconds).
+           The timeline packs them with no gaps, so every
+           on-screen time is EDIT time: cumulative kept length.
+           edEditToSource / edSourceToEdit are the single
+           conversion point between the two; scrubbing, stepping,
+           splitting and the clock all work in edit time, so a
+           deleted range can never be shown or played. */
+        function edSegCount() { return edSegs.length; }
+        function edSegLen(idx) {
+          var g = edSegs[idx];
+          return g ? Math.max(0, g.end - g.start) : 0;
         }
-        function edSegCount() { return Math.max(1, edSegBounds().length - 1); }
+        function edSegEditStart(idx) {
+          var a = 0;
+          for (var i = 0; i < idx && i < edSegs.length; i++) a += edSegLen(i);
+          return a;
+        }
+        function edEditDuration() { return edSegEditStart(edSegs.length); }
+        // Source time -> segment index. A time inside a deleted
+        // gap maps to the NEXT kept segment (where playback
+        // resumes); past the last segment maps to the last.
         function edSegIndexAt(t) {
-          var b = edSegBounds();
-          for (var i = 0; i < b.length - 1; i++) {
-            if (t >= b[i] && t < b[i + 1]) return i;
+          for (var i = 0; i < edSegs.length; i++) {
+            if (t < edSegs[i].end) return i;
           }
-          return b.length - 2;
+          return Math.max(0, edSegs.length - 1);
         }
-        function edDeletedIntervals() {
-          var b = edSegBounds(), out = [];
-          for (var i = 0; i < b.length - 1; i++) {
-            if (edDeletedSegs[i]) out.push([b[i], b[i + 1]]);
+        function edSourceToEdit(t) {
+          var a = 0;
+          for (var i = 0; i < edSegs.length; i++) {
+            var g = edSegs[i];
+            if (t <= g.start) return a;
+            if (t < g.end) return a + (t - g.start);
+            a += edSegLen(i);
           }
+          return a;
+        }
+        // Edit time -> {idx, src}. A junction belongs to the
+        // segment after it; the very end maps to the last
+        // segment's end.
+        function edEditToSource(et) {
+          if (!edSegs.length) return { idx: 0, src: 0 };
+          et = Math.max(0, Math.min(edEditDuration(), et));
+          var a = 0;
+          for (var i = 0; i < edSegs.length; i++) {
+            var len = edSegLen(i);
+            if (et < a + len) return { idx: i, src: edSegs[i].start + (et - a) };
+            a += len;
+          }
+          var last = edSegs.length - 1;
+          return { idx: last, src: edSegs[last].end };
+        }
+        function edSeekSource(src) {
+          try { edVideo.currentTime = Math.max(0, Math.min(edDuration || src, src)); } catch (e) {}
+        }
+        // Seek by edit time. At the very end, land a hair before
+        // the last segment's end so the frame shown is the last
+        // KEPT frame, not the first deleted one after it.
+        function edSeekEdit(et) {
+          if (!edSegs.length) return;
+          var m = edEditToSource(et);
+          var src = m.src;
+          if (et >= edEditDuration() - 0.0005) {
+            src = Math.max(edSegs[m.idx].start, src - Math.min(0.01, edSegLen(m.idx) / 2));
+          }
+          edSeekSource(src);
+        }
+        // If the playhead sits in a deleted gap (after a delete,
+        // Undo or Redo), move it to the junction: the next kept
+        // segment's head, or the previous segment's tail when
+        // the tail was deleted.
+        function edEnsurePlayheadKept() {
+          if (!edDuration || !edSegs.length) return;
+          var t = edVideo.currentTime || 0;
+          for (var i = 0; i < edSegs.length; i++) {
+            if (t >= edSegs[i].start - 0.001 && t < edSegs[i].end - 0.0005) return;
+          }
+          for (var j = 0; j < edSegs.length; j++) {
+            if (edSegs[j].start > t) { edSeekSource(edSegs[j].start); return; }
+          }
+          var last = edSegs[edSegs.length - 1];
+          edSeekSource(Math.max(last.start, last.end - Math.min(0.01, edSegLen(edSegs.length - 1) / 2)));
+        }
+        // Kept ranges for export, merging segments that are
+        // contiguous in the source (split-only edits stay one
+        // full range, preserving the stream-copy fast path).
+        function edKeptSegments() {
+          var out = [];
+          edSegs.forEach(function (g) {
+            if (g.end - g.start < 0.001) return;
+            var last = out[out.length - 1];
+            if (last && Math.abs(g.start - last[1]) < 0.001) last[1] = g.end;
+            else out.push([g.start, g.end]);
+          });
           return out;
         }
-        function edRemapDeleted(intervals) {
-          var b = edSegBounds();
-          edDeletedSegs = {};
-          for (var i = 0; i < b.length - 1; i++) {
-            var mid = (b[i] + b[i + 1]) / 2;
-            for (var j = 0; j < intervals.length; j++) {
-              if (mid > intervals[j][0] + 0.001 && mid < intervals[j][1] - 0.001) { edDeletedSegs[i] = true; break; }
-            }
-          }
-        }
-        // Final kept ranges for preview AND export, computed one
-        // way everywhere: whole video minus the deleted segments.
-        // Sorted, non-overlapping.
-        function edKeptSegments() {
-          if (!edDuration) return [];
-          var dels = edDeletedIntervals();
-          dels.sort(function (a, c) { return a[0] - c[0]; });
-          var kept = [], cur = 0;
-          dels.forEach(function (d) {
-            if (d[0] - cur >= 0.05) kept.push([cur, Math.min(d[0], edDuration)]);
-            cur = Math.max(cur, d[1]);
-          });
-          if (edDuration - cur >= 0.05) kept.push([cur, edDuration]);
-          return kept;
-        }
         function edRenderSplitUI() {
-          // timeline markers + segment overlays
+          // Segment overlays + boundary markers, packed in edit
+          // time: deleted segments are simply not here.
           while (edSplitLayer.firstChild) edSplitLayer.removeChild(edSplitLayer.firstChild);
           while (edSegLayer.firstChild) edSegLayer.removeChild(edSegLayer.firstChild);
-          if (edDuration > 0) {
-            var b = edSegBounds();
+          if (edDuration > 0 && edSegs.length) {
             edEnsureSegSettings();
-            for (var i = 0; i < b.length - 1; i++) {
+            var a = 0;
+            for (var i = 0; i < edSegs.length; i++) {
+              var g = edSegs[i], len = edSegLen(i);
+              var mod = edSegIsModified(g.setting);
               var seg = document.createElement('div');
-              var mod = edSegIsModified(edSegSettings[i]);
-              seg.className = 'tl-seg' + (mod ? ' modified' : '') + (edDeletedSegs[i] ? ' deleted' : '') + (i === edSelectedSeg ? ' selected' : '');
-              seg.setAttribute('data-start', b[i]);
-              seg.setAttribute('data-end', b[i + 1]);
-              seg.style.left = edX(b[i]) + 'px';
-              seg.style.width = Math.max(0, (b[i + 1] - b[i]) * edPps) + 'px';
+              seg.className = 'tl-seg' + (mod ? ' modified' : '') + (i === edSelectedSeg ? ' selected' : '');
+              seg.setAttribute('data-start', a);
+              seg.setAttribute('data-end', a + len);
+              seg.style.left = edX(a) + 'px';
+              seg.style.width = Math.max(0, len * edPps) + 'px';
               var num = document.createElement('span');
               num.className = 'tl-seg-num';
               num.textContent = String(i + 1);
@@ -3934,109 +3988,89 @@
               if (mod) {
                 var badge = document.createElement('span');
                 badge.className = 'tl-seg-badge';
-                badge.textContent = edSegSettings[i].speed !== 1 ? String(parseFloat(edSegSettings[i].speed.toFixed(2))) + 'x' : '調整';
+                badge.textContent = g.setting.speed !== 1 ? String(parseFloat(g.setting.speed.toFixed(2))) + 'x' : '調整';
                 seg.appendChild(badge);
               }
               edSegLayer.appendChild(seg);
+              a += len;
             }
-            edSplits.forEach(function (t, sIdx) {
+            for (var k = 0; k + 1 < edSegs.length; k++) {
+              var jt = edSegEditStart(k + 1);
               var hit = document.createElement('div');
               hit.className = 'tl-split-hit';
-              hit.setAttribute('data-split-idx', String(sIdx));
-              hit.setAttribute('data-t', t);
-              hit.style.left = edX(t) + 'px';
+              hit.setAttribute('data-split-idx', String(k));
+              hit.setAttribute('data-t', jt);
+              hit.style.left = edX(jt) + 'px';
               var mk = document.createElement('div');
               mk.className = 'tl-split-mark';
               mk.style.left = '50%';
               hit.appendChild(mk);
               edSplitLayer.appendChild(hit);
-            });
+            }
           }
+          edTotTime.textContent = edFmtT(edDuration ? edEditDuration() : 0);
           edSyncDeleteBtn();
           if (edDuration) edUpdateSegTargetInfo();
         }
-        /* ---- toolbar 削除 button: deletes the selected segment,
-           or restores it when the selected segment is deleted ---- */
+        /* ---- toolbar 削除 button: removes the selected segment
+           from the edit entirely (Undo brings it back). Disabled
+           when only one segment remains, so the edit can never
+           be emptied. ---- */
         function edSyncDeleteBtn() {
           var has = !!edDuration && edSelectedSeg >= 0 && edSelectedSeg < edSegCount();
-          edToolDelete.disabled = !has || edExporting;
-          var del = has && !!edDeletedSegs[edSelectedSeg];
-          edToolDeleteLabel.textContent = del ? '戻す' : '削除';
-          edToolDelete.classList.toggle('active', del);
+          edToolDelete.disabled = !has || edSegCount() <= 1 || edExporting;
+          edToolDeleteLabel.textContent = '削除';
+          edToolDelete.classList.remove('active');
         }
         edToolDelete.addEventListener('click', function () {
-          if (edSelectedSeg < 0) return;
-          edSetSegDeleted(edSelectedSeg, !edDeletedSegs[edSelectedSeg]);
+          edDeleteSeg(edSelectedSeg);
         });
-        function edSetSegDeleted(idx, del) {
-          if (idx < 0 || idx >= edSegCount()) return;
-          if (del) {
-            var keptN = 0;
-            for (var i = 0; i < edSegCount(); i++) if (!edDeletedSegs[i]) keptN++;
-            if (keptN <= 1) { showEdError('すべては削除できません'); return; }
-          }
-          if (!!edDeletedSegs[idx] === del) return;
+        function edDeleteSeg(idx) {
+          if (idx < 0 || idx >= edSegCount() || edExporting) return;
+          if (edSegCount() <= 1) { showEdError('すべては削除できません'); return; }
           edHistPush();
-          if (del) {
-            edDeletedSegs[idx] = true;
-          } else {
-            delete edDeletedSegs[idx];
-          }
+          edSegs.splice(idx, 1);
+          edSelectedSeg = Math.min(idx, edSegs.length - 1);
           hideEdError();
+          // Playhead inside the deleted range moves to the
+          // packed junction; the preview frame follows.
+          edEnsurePlayheadKept();
+          edPreviewSegIdx = -1;
           edRenderSplitUI();
-          edSyncTimeline();
+          edSyncSegPanel();
+          edLayoutTimeline();
+          edSyncPlayhead();
+          edScheduleStripRebuild();
         }
         function edDoSplit() {
-          if (!edDuration || edExporting) return;
+          if (!edDuration || edExporting || !edSegs.length) return;
+          var idx = edSegIndexAt(edVideo.currentTime || 0);
+          var g = edSegs[idx];
           var t = Math.round((edVideo.currentTime || 0) * 10) / 10;
-          if (t < 0.1 || t > edDuration - 0.1) { showEdError('先頭・末尾ギリギリでは分割できません'); return; }
-          for (var i = 0; i < edSplits.length; i++) {
-            if (Math.abs(edSplits[i] - t) < 0.1) { showEdError('分割点が近すぎます'); return; }
+          if (t - g.start < 0.1 - 0.0005 || g.end - t < 0.1 - 0.0005) {
+            showEdError('セグメントの端ギリギリでは分割できません');
+            return;
           }
           edHistPush();
-          var intervals = edDeletedIntervals();
-          var beforeCount = edSegCount();
-          var parentIdx = edSegIndexAt(t);
-          edEnsureSegSettings();
-          var parentSetting = edCopySeg(edSegSetting(parentIdx));
-          edSplits.push(t);
-          edSplitHistory.push(t);
-          edSplits.sort(function (a, c) { return a - c; });
           // Both children inherit the parent segment's setting.
-          edSegSettings.splice(parentIdx, 1, parentSetting, edCopySeg(parentSetting));
-          edRemapDeleted(intervals);
-          edSelectedSeg = edSegIndexAt(t + 0.05);
-          if (edSelectedSeg >= beforeCount) edSelectedSeg = beforeCount - 1;
+          edSegs.splice(idx, 1,
+            edMakeSeg(g.start, t, g.setting),
+            edMakeSeg(t, g.end, g.setting));
+          edSelectedSeg = idx + 1;
           hideEdError();
           try { edVideo.pause(); } catch (e) {}
           edRenderSplitUI();
           edSyncSegPanel();
-          edSyncTimeline();
+          edLayoutTimeline();
+          edSyncPlayhead();
         }
-        function edRemoveSplit(idx) {
-          if (idx < 0 || idx >= edSplits.length) return;
-          edHistPush();
-          var intervals = edDeletedIntervals();
-          var removedT = edSplits[idx];
-          edSplits.splice(idx, 1);
-          // Merged segment keeps the LEFT segment's setting.
-          if (edSegSettings.length > idx + 1) edSegSettings.splice(idx + 1, 1);
-          var hi = edSplitHistory.indexOf(removedT);
-          if (hi !== -1) edSplitHistory.splice(hi, 1);
-          edRemapDeleted(intervals);
-          edEnsureSegSettings();
-          if (edSelectedSeg >= edSegCount()) edSelectedSeg = edSegCount() - 1;
-          edRenderSplitUI();
-          edSyncSegPanel();
-          edSyncTimeline();
-        }
-
 
         /* ============================================================
            Scrolling timeline (center-fixed playhead) + zoom + ruler,
-           segment context bar, and Undo/Redo history for ALL edits
-           (split add/remove/move, segment delete/restore, cut range,
-           brightness). The playhead stays at the viewport centre;
+           and Undo/Redo history for ALL edits (split, boundary
+           move, segment delete, adjustment, speed). All timeline
+           coordinates are EDIT time. The playhead stays at the
+           viewport centre;
            the content layer scrolls under it. px-per-second
            (edPps) is set by pinch / +/- buttons between the fit
            zoom and 160 px/s.
@@ -4048,10 +4082,11 @@
 
         function edPad() { return edTlInner.clientWidth / 2; }
         function edX(t) { return edPad() + t * edPps; }
-        function edContentW() { return edPad() * 2 + edDuration * edPps; }
+        function edContentW() { return edPad() * 2 + edEditDuration() * edPps; }
+        // Client x -> EDIT time under that point.
         function edTimeFromClientX(clientX) {
           var r = edTlInner.getBoundingClientRect();
-          return Math.max(0, Math.min(edDuration, (clientX - r.left - edTlTx - edPad()) / (edPps || 1)));
+          return Math.max(0, Math.min(edEditDuration(), (clientX - r.left - edTlTx - edPad()) / (edPps || 1)));
         }
         function edRenderRuler() {
           while (edRuler.firstChild) edRuler.removeChild(edRuler.firstChild);
@@ -4059,7 +4094,7 @@
           var steps = [0.1, 0.5, 1, 2, 5, 10, 15, 30, 60, 120];
           var step = steps[steps.length - 1];
           for (var i = 0; i < steps.length; i++) { if (steps[i] * edPps >= 56) { step = steps[i]; break; } }
-          for (var t = 0; t <= edDuration + 0.001; t += step) {
+          for (var t = 0; t <= edEditDuration() + 0.001; t += step) {
             var tick = document.createElement('div');
             tick.className = 'tl-tick';
             tick.style.left = edX(t) + 'px';
@@ -4075,7 +4110,7 @@
           edTlContent.style.width = w + 'px';
           edRuler.style.width = w + 'px';
           edStrip.style.left = edPad() + 'px';
-          edStrip.style.width = (edDuration * edPps) + 'px';
+          edStrip.style.width = (edEditDuration() * edPps) + 'px';
           var segs = edSegLayer.children;
           for (var i = 0; i < segs.length; i++) {
             var s0 = parseFloat(segs[i].getAttribute('data-start')), s1 = parseFloat(segs[i].getAttribute('data-end'));
@@ -4100,6 +4135,13 @@
             edStripTimer = setTimeout(edBuildFilmstrip, 280);
           }
         }
+        // Filmstrip thumbnails sample through the edit->source
+        // mapping, so any structural change (delete, Undo/Redo,
+        // boundary move) rebuilds them, debounced.
+        function edScheduleStripRebuild() {
+          clearTimeout(edStripTimer);
+          edStripTimer = setTimeout(edBuildFilmstrip, 200);
+        }
         $('edZoomIn').addEventListener('click', function () { edSetZoom(edPps * 1.5, true); });
         $('edZoomOut').addEventListener('click', function () { edSetZoom(edPps / 1.5, true); });
         document.querySelector('.tl-zoom').addEventListener('pointerdown', function (e) { e.stopPropagation(); });
@@ -4109,9 +4151,10 @@
         function edSnapshot() {
           edEnsureSegSettings();
           return {
-            splits: edSplits.slice(),
-            del: edDeletedIntervals(),
-            segSettings: edSegSettings.map(function (s) { return edCopySeg(s); }),
+            // Whole segment composition: ranges + settings +
+            // selection, so Undo restores a deleted segment at
+            // its original position with its original setting.
+            segs: edCopySegs(edSegs),
             sel: edSelectedSeg,
             bright: edBright.value,
             contrast: edContrast.value, sat: edSat.value,
@@ -4131,24 +4174,20 @@
           edUpdateHistBtns();
         }
         function edHistRestore(s) {
-          edSplits = s.splits.slice();
-          edSplitHistory = s.splits.slice();
-          edRemapDeleted(s.del);
-          if (s.segSettings && s.segSettings.length) {
-            edSegSettings = s.segSettings.map(function (x) { return edCopySeg(x); });
-          } else {
-            // Legacy snapshot (global values): apply to every segment.
-            var legacy = { bright: parseInt(s.bright, 10) || 0, contrast: parseInt(s.contrast, 10) || 0, sat: parseInt(s.sat, 10) || 0, temp: parseInt(s.temp, 10) || 0, sharp: parseInt(s.sharp, 10) || 0, speed: edSpeedFromSlider(s.speed || '0') };
-            edSegSettings = [];
-            for (var i = 0; i < edSegCount(); i++) edSegSettings.push(edCopySeg(legacy));
-          }
+          edSegs = edCopySegs(s.segs);
           edEnsureSegSettings();
           if (typeof s.sel === 'number') edSelectedSeg = s.sel;
           if (edSelectedSeg >= edSegCount()) edSelectedSeg = edSegCount() - 1;
-          if (edSelectedSeg < 0) edSelectedSeg = 0;
-          edSyncSegPanel();
+          if (edSelectedSeg < 0 && edSegCount()) edSelectedSeg = 0;
+          // Redoing a delete can strand the playhead in the
+          // removed range; move it to the packed junction.
+          edEnsurePlayheadKept();
+          edPreviewSegIdx = -1;
           edRenderSplitUI();
+          edSyncSegPanel();
           edLayoutTimeline();
+          edSyncPlayhead();
+          edScheduleStripRebuild();
           edUpdateHistBtns();
         }
         $('edUndoBtn').addEventListener('click', function () {
@@ -4181,8 +4220,16 @@
            the stage, outside the zoom layer. */
         function edTogglePlay() {
           if (!edFile) return;
-          if (edVideo.paused) { edVideo.play().catch(function () {}); }
-          else { try { edVideo.pause(); } catch (e) {} }
+          if (edVideo.paused || edVideo.ended) {
+            if (edSegs.length &&
+                (edVideo.ended || edSourceToEdit(edVideo.currentTime || 0) >= edEditDuration() - 0.02)) {
+              // At the end of the edit: restart from the top.
+              edSeekSource(edSegs[0].start);
+            } else {
+              edEnsurePlayheadKept();
+            }
+            edVideo.play().catch(function () {});
+          } else { try { edVideo.pause(); } catch (e) {} }
         }
         edZoom = makeStageZoom({
           stage: $('edStage'),
@@ -4195,10 +4242,15 @@
           onTap: edTogglePlay
         });
         edBigPlay.addEventListener('click', edTogglePlay);
+        // Frame / second stepping in EDIT time, so stepping
+        // across a junction lands in the next kept segment and
+        // never inside a deleted range.
         function edStep(d) {
-          if (!edDuration) return;
+          if (!edDuration || !edSegs.length) return;
           try { edVideo.pause(); } catch (e) {}
-          try { edVideo.currentTime = Math.max(0, Math.min(edDuration, (edVideo.currentTime || 0) + d)); } catch (e) {}
+          var et = edSourceToEdit(edVideo.currentTime || 0) + d;
+          et = Math.max(0, Math.min(edEditDuration(), et));
+          edSeekEdit(et);
           edSyncPlayhead();
         }
         $('edBack1s').addEventListener('click', function () { edStep(-1); });
@@ -4212,20 +4264,22 @@
         }
         function edSyncPlayhead() {
           var t = edVideo.currentTime || 0;
-          edCurTime.textContent = edFmtT(t);
+          var et = edSegs.length ? edSourceToEdit(t) : 0;
+          edCurTime.textContent = edFmtT(et);
           // Preview follows the segment under the playhead: crossing
-          // a split boundary swaps filter + playbackRate immediately.
-          if (edDuration) {
+          // a boundary swaps filter + playbackRate immediately.
+          if (edDuration && edSegs.length) {
             var pIdx = edSegIndexAt(t);
             if (pIdx !== edPreviewSegIdx) edApplyPreview();
           }
           if (edDuration && edPps) {
             // The playhead is fixed at the viewport centre; the
-            // content layer scrolls so that x(t) sits under it.
-            edTlTx = edTlInner.clientWidth / 2 - edX(t);
+            // content layer scrolls so that x(edit time) sits
+            // under it.
+            edTlTx = edTlInner.clientWidth / 2 - edX(et);
             edTlContent.style.transform = 'translateX(' + edTlTx + 'px)';
           }
-          if (edScrubbing) edScrubTimeEl.textContent = edFmtT(t);
+          if (edScrubbing) edScrubTimeEl.textContent = edFmtT(et);
         }
         edVideo.addEventListener('timeupdate', edSyncPlayhead);
         edVideo.addEventListener('seeked', edSyncPlayhead);
@@ -4237,18 +4291,16 @@
           edIcoPlay.classList.remove('hidden'); edIcoPause.classList.add('hidden');
           if (edFile) edBigPlay.classList.remove('hidden');
         });
-        edPlayBtn.addEventListener('click', function () {
-          if (!edFile) return;
-          if (edVideo.paused) { edVideo.play().catch(function () {}); }
-          else { try { edVideo.pause(); } catch (e) {} }
-        });
+        edPlayBtn.addEventListener('click', edTogglePlay);
 
-        /* ---- timeline gestures: scrub (content scrolls under the
-           fixed centre playhead), split-marker drag, delete-handle
-           drag, and two-finger pinch zoom. touch-action:none on
-           the viewport keeps the page from scrolling along. ---- */
+        /* ---- timeline gestures: scrub in edit time (content
+           scrolls under the fixed centre playhead), boundary-
+           marker drag, and two-finger pinch zoom.
+           touch-action:none on the viewport keeps the page from
+           scrolling along. ---- */
         var edDragMode = null, edDragIdx = -1;
         var edDragStartX = 0, edDragStartT = 0, edDragMoved = false;
+        var edDragOrig = null; // boundary drag: junction + edge times at drag start
         var edPointers = {}, edPinch = null;
         edTlInner.addEventListener('pointerdown', function (e) {
           if (!edDuration || edExporting) return;
@@ -4271,10 +4323,21 @@
             edDragMode = 'split';
             edDragIdx = parseInt(splitHit.getAttribute('data-split-idx'), 10);
             edHistPendingSplit = edSnapshot();
+            // Roll edit from the drag-start geometry: pointer
+            // movement maps to junction movement, so recentring
+            // the playhead on the junction cannot feed back into
+            // the drag.
+            edDragOrig = (edDragIdx >= 0 && edDragIdx + 1 < edSegs.length) ? {
+              junction: edSegEditStart(edDragIdx + 1),
+              leftEnd: edSegs[edDragIdx].end,
+              rightStart: edSegs[edDragIdx + 1].start,
+              leftLen: edSegLen(edDragIdx),
+              rightLen: edSegLen(edDragIdx + 1)
+            } : null;
             try { edVideo.pause(); } catch (err) {}
           } else {
             edDragMode = 'scrub';
-            edDragStartT = edVideo.currentTime || 0;
+            edDragStartT = edSourceToEdit(edVideo.currentTime || 0);
             edScrubbing = true;
             edScrubTimeEl.classList.remove('hidden');
             edScrubTimeEl.textContent = edFmtT(edDragStartT);
@@ -4295,20 +4358,28 @@
             return;
           }
           if (edDragMode === 'scrub') {
-            var t = edDragStartT + (edDragStartX - e.clientX) / (edPps || 1);
-            t = Math.max(0, Math.min(edDuration, t));
-            try { edVideo.currentTime = t; } catch (err) {}
+            // Edit-time scrub: the deleted ranges have no edit
+            // time, so their frames can never appear here.
+            var et = edDragStartT + (edDragStartX - e.clientX) / (edPps || 1);
+            et = Math.max(0, Math.min(edEditDuration(), et));
+            edSeekEdit(et);
             edSyncPlayhead();
             return;
           }
           if (edDragMode === 'split') {
-            if (edDragIdx < 0 || edDragIdx >= edSplits.length) return;
-            var nt = Math.round(edTimeFromClientX(e.clientX) * 10) / 10;
-            var lo = edDragIdx > 0 ? edSplits[edDragIdx - 1] + 0.1 : 0.1;
-            var hi = edDragIdx < edSplits.length - 1 ? edSplits[edDragIdx + 1] - 0.1 : edDuration - 0.1;
-            nt = Math.max(lo, Math.min(hi, nt));
-            edSplits[edDragIdx] = nt;
-            try { edVideo.currentTime = nt; } catch (err) {}
+            if (!edDragOrig || edDragIdx < 0 || edDragIdx + 1 >= edSegs.length) return;
+            var target = Math.round((edDragOrig.junction +
+              (e.clientX - edDragStartX) / (edPps || 1)) * 10) / 10;
+            // Roll: both edges move by the same delta (total
+            // edit length unchanged), clamped so both neighbours
+            // keep a positive length.
+            var delta = target - edDragOrig.junction;
+            delta = Math.max(0.1 - edDragOrig.leftLen,
+                      Math.min(edDragOrig.rightLen - 0.1, delta));
+            edSegs[edDragIdx].end = edDragOrig.leftEnd + delta;
+            edSegs[edDragIdx + 1].start = edDragOrig.rightStart + delta;
+            // Junction frame = head of the right segment.
+            edSeekSource(edSegs[edDragIdx + 1].start);
             edRenderSplitUI();
             edSyncPlayhead();
             return;
@@ -4328,9 +4399,17 @@
           if (edDragMode === 'split' && edHistPendingSplit) {
             var sp = edHistPendingSplit;
             edHistPendingSplit = null;
-            edHistPush(sp);
+            var changed = edDragOrig && edDragIdx >= 0 && edDragIdx < edSegs.length &&
+              Math.abs(edSegs[edDragIdx].end - edDragOrig.leftEnd) > 0.0005;
+            if (changed) {
+              edHistPush(sp);
+              edScheduleStripRebuild();
+            }
+            edDragOrig = null;
             edRenderSplitUI();
             edSyncSegPanel();
+            edLayoutTimeline();
+            edSyncPlayhead();
           }
           if (edDragMode === 'scrub' && !edDragMoved) {
             // Plain tap: select the segment under the playhead.
@@ -4357,8 +4436,8 @@
         function edBuildFilmstrip() {
           edClearStrip();
           var token = edStripToken;
-          if (!edURL || !edDuration || !isFinite(edDuration)) return;
-          var stripW = edDuration * (edPps || 10);
+          if (!edURL || !edDuration || !isFinite(edDuration) || !edSegs.length) return;
+          var stripW = edEditDuration() * (edPps || 10);
           var count = Math.max(8, Math.min(64, Math.round(stripW / 64) || 8));
           var hv = document.createElement('video');
           hv.muted = true;
@@ -4373,8 +4452,13 @@
           function step() {
             if (token !== edStripToken) { cleanup(); return; }
             if (idx >= count) { cleanup(); return; }
-            var t = (idx + 0.5) / count * edDuration;
-            try { hv.currentTime = Math.min(t, Math.max(0, edDuration - 0.05)); }
+            // Sample by EDIT time through the mapping, so the
+            // strip shows only kept frames, packed like the
+            // segments above it.
+            var m = edEditToSource((idx + 0.5) / count * edEditDuration());
+            var t = Math.max(edSegs[m.idx].start,
+                      Math.min(m.src, edSegs[m.idx].end - 0.01, edDuration - 0.05));
+            try { hv.currentTime = Math.max(0, t); }
             catch (e) { cleanup(); }
           }
           hv.addEventListener('loadeddata', step);
@@ -4396,11 +4480,12 @@
 
         /* ---- tool bar ----
            分割 splits immediately at the playhead (no panel).
-           削除 toggles delete/restore of the selected segment
-           (wired where edSyncDeleteBtn is defined). 調整 / 速度
-           open their panels (one at a time, tap again to close). */
+           削除 removes the selected segment from the edit
+           (wired where edSyncDeleteBtn is defined; Undo restores
+           it). 調整 / 速度 open their panels (one at a time, tap
+           again to close). */
         function edSelectTool(name) {
-          if (edSelectedSeg < 0 && edDuration) { edSelectedSeg = edSegIndexAt(edVideo.currentTime || 0); edRenderSplitUI(); }
+          if (edSelectedSeg < 0 && edDuration && edSegs.length) { edSelectedSeg = edSegIndexAt(edVideo.currentTime || 0); edRenderSplitUI(); }
           edSyncSegPanel();
           edTool = (edTool === name) ? 'none' : name;
           edPanelAdjust.classList.toggle('hidden', edTool !== 'adjust');
@@ -4420,39 +4505,73 @@
           edLoopBtn.setAttribute('aria-pressed', edLoop ? 'true' : 'false');
         });
 
-        /* ---- preview playback: skip removed ranges + loop ----
-           Removed ranges = deleted segments ∪ cut-delete range,
-           i.e. everything NOT in edKeptSegments(). Playback jumps
-           over them; with loop on, the end wraps to the first
-           kept range. */
-        function edSkipTarget(t) {
-          var kept = edKeptSegments();
-          if (!kept.length) return null;
-          for (var i = 0; i < kept.length; i++) {
-            if (t < kept[i][0] - 0.001) return kept[i][0];
-            if (t >= kept[i][0] - 0.001 && t < kept[i][1] - 0.05) return null; // inside a kept range
+        /* ---- preview playback: kept segments only ----
+           A requestAnimationFrame guard watches the playhead
+           while playing (timeupdate alone fires ~4x/s, far too
+           coarse to keep deleted frames off screen). Just
+           before a segment ends across a deleted gap it seeks
+           to the next kept segment's head, early enough (lead
+           scaled by playbackRate) that no deleted frame is
+           presented. Contiguous segments flow through with no
+           seek. At the last segment's end playback stops (or
+           wraps, when loop is on). */
+        var edGuardRaf = 0;
+        function edGuardCheck() {
+          if (!edDuration || !edSegs.length || edVideo.paused || edVideo.ended) return false;
+          var t = edVideo.currentTime || 0;
+          var idx = edSegIndexAt(t);
+          var g = edSegs[idx];
+          var lead = Math.min(0.3, Math.max(0.05, (edVideo.playbackRate || 1) * 0.05));
+          if (t < g.start - 0.001) {
+            // Started inside a deleted gap: jump to its end.
+            edSeekSource(g.start);
+          } else if (t >= g.end - lead) {
+            var next = edSegs[idx + 1];
+            if (next && next.start > g.end + 0.001) {
+              edSeekSource(next.start);
+              edPreviewSegIdx = -1;
+              edApplyPreview();
+            } else if (!next) {
+              if (edLoop) {
+                edSeekSource(edSegs[0].start);
+                edPreviewSegIdx = -1;
+                edApplyPreview();
+              } else if (g.end < edDuration - 0.001) {
+                // Deleted tail: stop on the last kept frame
+                // instead of playing into the deleted range.
+                try { edVideo.pause(); } catch (err) {}
+                edSeekSource(Math.max(g.start, g.end - Math.min(0.01, edSegLen(idx) / 2)));
+                edSyncPlayhead();
+                return false;
+              }
+              // Last segment reaches the source end: the
+              // natural 'ended' stops playback.
+            }
+            // Contiguous next segment: no seek, playback flows
+            // across the boundary (settings swap in
+            // edSyncPlayhead).
           }
-          return undefined; // past the last kept range
+          return !edVideo.paused && !edVideo.ended;
+        }
+        function edGuardLoop() {
+          edGuardRaf = 0;
+          if (edGuardCheck()) edGuardRaf = requestAnimationFrame(edGuardLoop);
         }
         edVideo.addEventListener('play', function () {
-          if (!edDuration) return;
-          var target = edSkipTarget(edVideo.currentTime || 0);
-          if (typeof target === 'number') { try { edVideo.currentTime = target; } catch (err) {} }
+          if (!edDuration || !edSegs.length) return;
+          edEnsurePlayheadKept();
+          if (!edGuardRaf) edGuardRaf = requestAnimationFrame(edGuardLoop);
         });
+        // Backup for throttled rAF (background tab): timeupdate
+        // still gets a check in, just at a coarser grain.
         edVideo.addEventListener('timeupdate', function () {
-          if (!edDuration || edVideo.paused) return;
-          var t = edVideo.currentTime || 0;
-          var target = edSkipTarget(t);
-          if (typeof target === 'number') {
-            try { edVideo.currentTime = target; } catch (err) {}
-            return;
-          }
-          if (target === undefined && edLoop) {
-            var kept = edKeptSegments();
-            if (kept.length) {
-              try { edVideo.currentTime = kept[0][0]; edVideo.play().catch(function () {}); } catch (err) {}
-            }
-          }
+          if (!edVideo.paused) edGuardCheck();
+        });
+        edVideo.addEventListener('ended', function () {
+          edIcoPlay.classList.remove('hidden');
+          edIcoPause.classList.add('hidden');
+          if (edFile) edBigPlay.classList.remove('hidden');
+          edSyncPlayhead();
         });
         edVideo.addEventListener('error', function () {
           if (edVideo.getAttribute('src')) edPreviewError.classList.remove('hidden');
@@ -4463,10 +4582,7 @@
           var d = edVideo.duration;
           if (!isFinite(d) || d <= 0) return; // duration comes from the export probe instead
           edDuration = d;
-          edSplits = [];
-          edSplitHistory = [];
-          edDeletedSegs = {};
-          edSegSettings = [edDefSeg()];
+          edSegs = [edMakeSeg(0, d)];
           edPreviewSegIdx = -1;
           edSelectedSeg = 0;
           edUndoStack = [];
@@ -4476,7 +4592,6 @@
           edPps = edFitPps;
           edRenderSplitUI();
           edSyncSegPanel();
-          edTotTime.textContent = edFmtT(d);
           edSyncTimeline();
           edLayoutTimeline();
           edSyncPlayhead();
@@ -4509,10 +4624,7 @@
           edFile = file;
           edExt = ext;
           edDuration = 0;
-          edSplits = [];
-          edSplitHistory = [];
-          edDeletedSegs = {};
-          edSegSettings = [edDefSeg()];
+          edSegs = [];
           edPreviewSegIdx = -1;
           edSelectedSeg = -1;
           edRenderSplitUI();
@@ -4618,16 +4730,17 @@
         function edSettingsIsDefault() {
           return edSettings.res === 'orig' && edSettings.fps === 0 && edSettings.audio === 'orig' && edSettings.crf === 18;
         }
-        // Kept entries per ORIGINAL segment (never merged, so
-        // per-segment settings keep their boundaries for export).
+        // Kept entries per segment (never merged, so per-segment
+        // settings keep their boundaries for export). edSegs
+        // already holds only kept segments, so this is the same
+        // list the timeline shows.
         function edKeptEntries() {
-          var b = edSegBounds();
           edEnsureSegSettings();
           var out = [];
-          for (var i = 0; i < b.length - 1; i++) {
-            if (edDeletedSegs[i]) continue;
-            if (b[i + 1] - b[i] < 0.05) continue;
-            out.push({ idx: i, start: b[i], end: b[i + 1], setting: edSegSetting(i) });
+          for (var i = 0; i < edSegs.length; i++) {
+            var g = edSegs[i];
+            if (g.end - g.start < 0.05) continue;
+            out.push({ idx: i, start: g.start, end: g.end, setting: g.setting });
           }
           return out;
         }
@@ -4856,14 +4969,14 @@
             if (!D || !isFinite(D)) throw new Error('動画の長さを取得できませんでした');
             if (edDuration <= 0) {
               // Metadata-less source: the preview never reported a
-              // duration, so split state cannot exist — adopt the
-              // probed duration as the whole-video basis.
+              // duration, so no segment state can exist — adopt
+              // the probed duration as one whole-video segment.
               edDuration = D;
+              if (!edSegs.length) edSegs = [edMakeSeg(0, D)];
             }
-            // Kept segments: the WHOLE video minus (deleted split
-            // segments ∪ cut-delete range) — the same computation
-            // the preview skip uses (edKeptSegments), so preview
-            // and export can never disagree. No trim anymore.
+            // Kept segments: exactly edSegs, the same list the
+            // timeline packs and playback guards, so preview and
+            // export can never disagree.
             var segs = edKeptSegments();
             if (!segs.length) throw new Error('残る範囲がありません。削除区間を調整してください。');
             var entries = edKeptEntries();
@@ -4922,7 +5035,7 @@
                 if (code !== 0) throw new Error('FFmpeg がエラーで終了しました(コード ' + code + ')。メモリ不足の可能性があります。');
               }
             } else {
-              /* Filter path (per-segment): for each kept ORIGINAL
+              /* Filter path (per-segment): for each kept
                  segment: trim -> its adjustment (lutrgb
                  brightness+contrast LUT, eq saturation) /
                  colortemperature / unsharp -> scale (export-wide)
@@ -5064,10 +5177,7 @@
           if (edURL) { URL.revokeObjectURL(edURL); edURL = null; }
           edFile = null;
           edDuration = 0;
-          edSplits = [];
-          edSplitHistory = [];
-          edDeletedSegs = {};
-          edSegSettings = [edDefSeg()];
+          edSegs = [];
           edPreviewSegIdx = -1;
           edSelectedSeg = -1;
           edUndoStack = [];
