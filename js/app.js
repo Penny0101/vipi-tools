@@ -47,7 +47,7 @@
         // App version, shown at the right end of the tab bar so it
         // is always visible on every tab. Bump this one constant on
         // each release; the label renders as "v" + APP_VERSION.
-        var APP_VERSION = '0.0.10';
+        var APP_VERSION = '0.0.11';
 
         var $ = function (id) { return document.getElementById(id); };
         $('appVersion').textContent = 'v' + APP_VERSION;
@@ -3557,6 +3557,21 @@
 
         var ED_OK_EXT = ['mp4', 'mov', 'm4v', 'ts', 'm2ts', 'mts', 'mpg', 'mpeg', 'vob', 'm2v', 'webm', 'mkv', 'avi', '3gp'];
         var edFile = null, edExt = '', edURL = null, edDuration = 0;
+        var edDurFixTried = false; // duration=Infinity seek-to-end fix attempted for this file
+        // Heavy/long sources (big file, long runtime, >1080p, or
+        // high bitrate) get a lighter preview path: fewer filmstrip
+        // thumbnails, generated later and never while the preview
+        // is playing, so the second decoder cannot starve playback
+        // on a phone. The preview itself always plays the File's
+        // Object URL directly; nothing is read into memory.
+        function edIsHeavy() {
+          if (!edFile) return false;
+          if (edFile.size > 200 * 1024 * 1024) return true;
+          if (edDuration > 600) return true;
+          if (edVideo.videoWidth * edVideo.videoHeight > 1920 * 1080) return true;
+          if (edDuration > 0 && edFile.size * 8 / edDuration > 25e6) return true;
+          return false;
+        }
         var edLoop = false; // loop is opt-in; playback stops at the end by default
         /* Kept segments ONLY, in timeline order: [{start, end,
            setting}] in SOURCE seconds. Deleting a segment removes
@@ -4079,6 +4094,7 @@
         var edBigPlay = $('edBigPlay'), edScrubTimeEl = $('edScrubTime');
         var edPps = 0, edFitPps = 0, edTlTx = 0, edStripTimer = null;
         var edScrubbing = false, edHistPendingSplit = null, edPendingSnap = null;
+        var edScrubLastSeek = 0, edScrubPendingEt = null; // scrub seek throttle (heavy files)
 
         function edPad() { return edTlInner.clientWidth / 2; }
         function edX(t) { return edPad() + t * edPps; }
@@ -4094,6 +4110,10 @@
           var steps = [0.1, 0.5, 1, 2, 5, 10, 15, 30, 60, 120];
           var step = steps[steps.length - 1];
           for (var i = 0; i < steps.length; i++) { if (steps[i] * edPps >= 56) { step = steps[i]; break; } }
+          // Cap the tick count: zoomed in on a long video the
+          // pps-based step alone would create thousands of DOM
+          // nodes (edit duration / step), which janks the phone.
+          while (edEditDuration() / step > 240) step *= 2;
           for (var t = 0; t <= edEditDuration() + 0.001; t += step) {
             var tick = document.createElement('div');
             tick.className = 'tl-tick';
@@ -4130,17 +4150,23 @@
           edPps = Math.max(min, Math.min(160, pps));
           edLayoutTimeline();
           edSyncPlayhead();
-          if (rebuildStrip) {
-            clearTimeout(edStripTimer);
-            edStripTimer = setTimeout(edBuildFilmstrip, 280);
-          }
+          if (rebuildStrip) edZoomStripRefresh();
+        }
+        // After a zoom, heavy sources just rescale the existing
+        // thumbnails (re-seeking the whole file per zoom step is
+        // what starved the preview); light sources rebuild for a
+        // denser strip as before.
+        function edZoomStripRefresh() {
+          if (edIsHeavy() && edRescaleStrip()) return;
+          clearTimeout(edStripTimer);
+          edStripTimer = setTimeout(edBuildFilmstrip, 280);
         }
         // Filmstrip thumbnails sample through the edit->source
         // mapping, so any structural change (delete, Undo/Redo,
         // boundary move) rebuilds them, debounced.
-        function edScheduleStripRebuild() {
+        function edScheduleStripRebuild(delayMs) {
           clearTimeout(edStripTimer);
-          edStripTimer = setTimeout(edBuildFilmstrip, 200);
+          edStripTimer = setTimeout(edBuildFilmstrip, delayMs == null ? 200 : delayMs);
         }
         $('edZoomIn').addEventListener('click', function () { edSetZoom(edPps * 1.5, true); });
         $('edZoomOut').addEventListener('click', function () { edSetZoom(edPps / 1.5, true); });
@@ -4279,7 +4305,7 @@
             edTlTx = edTlInner.clientWidth / 2 - edX(et);
             edTlContent.style.transform = 'translateX(' + edTlTx + 'px)';
           }
-          if (edScrubbing) edScrubTimeEl.textContent = edFmtT(et);
+          if (edScrubbing) edScrubTimeEl.textContent = edFmtT(edScrubPendingEt != null ? edScrubPendingEt : et);
         }
         edVideo.addEventListener('timeupdate', edSyncPlayhead);
         edVideo.addEventListener('seeked', edSyncPlayhead);
@@ -4360,9 +4386,22 @@
           if (edDragMode === 'scrub') {
             // Edit-time scrub: the deleted ranges have no edit
             // time, so their frames can never appear here.
+            // Seeks are throttled: on a heavy file every seek is
+            // a keyframe decode, and issuing one per pointermove
+            // queues decodes faster than they can finish, so the
+            // preview freezes. The latest target is kept pending
+            // and issued on release.
             var et = edDragStartT + (edDragStartX - e.clientX) / (edPps || 1);
             et = Math.max(0, Math.min(edEditDuration(), et));
-            edSeekEdit(et);
+            var now = performance.now();
+            if (!edVideo.seeking && now - edScrubLastSeek >= 80) {
+              edScrubLastSeek = now;
+              edScrubPendingEt = null;
+              edSeekEdit(et);
+            } else {
+              edScrubPendingEt = et;
+            }
+            edScrubTimeEl.textContent = edFmtT(et);
             edSyncPlayhead();
             return;
           }
@@ -4391,8 +4430,7 @@
             if (!Object.keys(edPointers).length) {
               edDragMode = null;
               edPinch = null;
-              clearTimeout(edStripTimer);
-              edStripTimer = setTimeout(edBuildFilmstrip, 200);
+              edZoomStripRefresh();
             }
             return;
           }
@@ -4416,6 +4454,10 @@
             var idx = edSegIndexAt(edVideo.currentTime || 0);
             if (idx !== edSelectedSeg) { edSelectedSeg = idx; edRenderSplitUI(); edSyncSegPanel(); }
           } else if (edDragMode === 'scrub') {
+            if (edScrubPendingEt != null) {
+              edSeekEdit(edScrubPendingEt);
+              edScrubPendingEt = null;
+            }
             edApplyPreview();
           }
           edDragMode = null;
@@ -4427,46 +4469,96 @@
         });
 
         /* ---- filmstrip thumbnails (own hidden <video>, so the
-           preview element is never seeked or paused by this) ---- */
-        var edStripToken = 0;
+           preview element is never seeked or paused by this) ----
+           This is a SECOND decoder on the same file, so it must
+           never compete with preview playback: generation pauses
+           while the preview plays, heavy sources get far fewer
+           thumbnails, preload stays 'metadata' (no whole-file
+           buffering in the hidden element), every seek has a
+           timeout so one stuck decode cannot hang the strip (or
+           keep the decoder alive), and clearing the strip kills
+           the hidden element immediately. */
+        var edStripToken = 0, edStripVideo = null;
         function edClearStrip() {
           edStripToken++;
+          if (edStripVideo) {
+            try { edStripVideo.removeAttribute('src'); edStripVideo.load(); } catch (e) {}
+            edStripVideo = null;
+          }
           while (edStrip.firstChild) edStrip.removeChild(edStrip.firstChild);
+        }
+        // Rescale existing thumbnails to the current zoom without
+        // re-decoding anything. Returns false when there is no
+        // strip to rescale yet.
+        function edRescaleStrip() {
+          var n = edStrip.children.length;
+          if (!n || !edDuration) return false;
+          var w = (edEditDuration() * (edPps || 10)) / n;
+          for (var i = 0; i < n; i++) edStrip.children[i].style.width = w + 'px';
+          return true;
         }
         function edBuildFilmstrip() {
           edClearStrip();
           var token = edStripToken;
           if (!edURL || !edDuration || !isFinite(edDuration) || !edSegs.length) return;
+          var heavy = edIsHeavy();
           var stripW = edEditDuration() * (edPps || 10);
-          var count = Math.max(8, Math.min(64, Math.round(stripW / 64) || 8));
+          var cap = heavy ? 24 : 64;
+          var count = Math.max(8, Math.min(cap, Math.round(stripW / 64) || 8));
           var hv = document.createElement('video');
           hv.muted = true;
           hv.playsInline = true;
-          hv.preload = 'auto';
+          hv.preload = 'metadata';
           hv.src = edURL;
-          var W = 96, H = 68, idx = 0, dead = false;
+          edStripVideo = hv;
+          var W = heavy ? 72 : 96, H = heavy ? 51 : 68, idx = 0, dead = false;
+          var seekTimer = null;
           function cleanup() {
             if (dead) return; dead = true;
+            if (seekTimer) { clearTimeout(seekTimer); seekTimer = null; }
+            if (edStripVideo === hv) edStripVideo = null;
             try { hv.removeAttribute('src'); hv.load(); } catch (e) {}
+          }
+          function blank() {
+            var c = document.createElement('canvas');
+            c.width = W; c.height = H;
+            c.style.width = ((edEditDuration() * (edPps || 10)) / count) + 'px';
+            edStrip.appendChild(c);
           }
           function step() {
             if (token !== edStripToken) { cleanup(); return; }
             if (idx >= count) { cleanup(); return; }
+            // Preview playback wins: wait until it pauses.
+            if (!edVideo.paused && !edVideo.ended) {
+              setTimeout(step, 600);
+              return;
+            }
             // Sample by EDIT time through the mapping, so the
             // strip shows only kept frames, packed like the
             // segments above it.
             var m = edEditToSource((idx + 0.5) / count * edEditDuration());
             var t = Math.max(edSegs[m.idx].start,
                       Math.min(m.src, edSegs[m.idx].end - 0.01, edDuration - 0.05));
+            if (seekTimer) clearTimeout(seekTimer);
+            seekTimer = setTimeout(function () {
+              // Stuck seek (decode too heavy for this device):
+              // stop generating, fill the rest blank so the strip
+              // layout stays intact, and free the decoder for the
+              // preview instead of queueing more seeks behind it.
+              if (token !== edStripToken) { cleanup(); return; }
+              while (idx < count) { blank(); idx++; }
+              cleanup();
+            }, 6000);
             try { hv.currentTime = Math.max(0, t); }
             catch (e) { cleanup(); }
           }
           hv.addEventListener('loadeddata', step);
           hv.addEventListener('seeked', function () {
             if (token !== edStripToken) { cleanup(); return; }
+            if (seekTimer) { clearTimeout(seekTimer); seekTimer = null; }
             var c = document.createElement('canvas');
             c.width = W; c.height = H;
-            c.style.width = (stripW / count) + 'px';
+            c.style.width = ((edEditDuration() * (edPps || 10)) / count) + 'px';
             var ctx = c.getContext('2d');
             var vw = hv.videoWidth || 16, vh = hv.videoHeight || 9;
             var sc = Math.max(W / vw, H / vh);
@@ -4576,11 +4668,8 @@
         edVideo.addEventListener('error', function () {
           if (edVideo.getAttribute('src')) edPreviewError.classList.remove('hidden');
         });
-        edVideo.addEventListener('loadedmetadata', function () {
-          edPreviewError.classList.add('hidden');
-          if (edZoom) edZoom.refresh(); // contain-fit to the real aspect
-          var d = edVideo.duration;
-          if (!isFinite(d) || d <= 0) return; // duration comes from the export probe instead
+        function edInitDuration(d) {
+          if (edDuration) return; // already initialised for this file
           edDuration = d;
           edSegs = [edMakeSeg(0, d)];
           edPreviewSegIdx = -1;
@@ -4595,7 +4684,39 @@
           edSyncTimeline();
           edLayoutTimeline();
           edSyncPlayhead();
-          edBuildFilmstrip();
+          // Preview first: thumbnails start later (much later for
+          // heavy sources) and pause while the preview plays.
+          edScheduleStripRebuild(edIsHeavy() ? 1500 : 200);
+        }
+        edVideo.addEventListener('loadedmetadata', function () {
+          edPreviewError.classList.add('hidden');
+          if (edZoom) edZoom.refresh(); // contain-fit to the real aspect
+          var d = edVideo.duration;
+          if (isFinite(d) && d > 0) { edInitDuration(d); return; }
+          if (d === Infinity && !edDurFixTried) {
+            // Some recordings (e.g. fragmented MP4 / TS remuxes)
+            // report duration=Infinity, which used to leave the
+            // editor with no timeline at all. Seeking far past
+            // the end forces the browser to compute the real
+            // duration; durationchange then initialises the
+            // editor and we return to the head.
+            edDurFixTried = true;
+            var url = edURL;
+            var onDur = function () {
+              if (url !== edURL || edDuration) {
+                edVideo.removeEventListener('durationchange', onDur);
+                return;
+              }
+              var dd = edVideo.duration;
+              if (isFinite(dd) && dd > 0) {
+                edVideo.removeEventListener('durationchange', onDur);
+                try { edVideo.currentTime = 0; } catch (e) {}
+                edInitDuration(dd);
+              }
+            };
+            edVideo.addEventListener('durationchange', onDur);
+            try { edVideo.currentTime = 1e7; } catch (e) {}
+          }
         });
 
         /* ---- file selection (no accept filter — see converter) ---- */
@@ -4624,12 +4745,17 @@
           edFile = file;
           edExt = ext;
           edDuration = 0;
+          edDurFixTried = false;
           edSegs = [];
           edPreviewSegIdx = -1;
           edSelectedSeg = -1;
           edRenderSplitUI();
           edOutName = file.name.replace(/\.[^.]+$/, '') + '_edit.mp4';
           edURL = URL.createObjectURL(file);
+          // Buffer ahead so pressing play starts immediately even
+          // on a heavy file; the File itself is streamed by the
+          // browser, never read into memory here.
+          edVideo.preload = 'auto';
           edVideo.src = edURL;
           edPreviewError.classList.add('hidden');
           edClearStrip();
@@ -4649,7 +4775,10 @@
           edProgressPanel.classList.add('hidden');
           edDrop.classList.add('hidden');
           edPanel.classList.remove('hidden');
-          ensureEngineLoadingInBackground();
+          // No FFmpeg engine preload here: downloading/compiling
+          // the ~30MB WASM core competes for CPU and memory with
+          // preview playback of a heavy file. Export loads the
+          // engine on demand (loadFFmpeg in the export path).
           edPanel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         }
         edDrop.addEventListener('click', function (e) {
@@ -5177,6 +5306,8 @@
           if (edURL) { URL.revokeObjectURL(edURL); edURL = null; }
           edFile = null;
           edDuration = 0;
+          edDurFixTried = false;
+          clearTimeout(edStripTimer);
           edSegs = [];
           edPreviewSegIdx = -1;
           edSelectedSeg = -1;
