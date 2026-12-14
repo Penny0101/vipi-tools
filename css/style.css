@@ -148,6 +148,7 @@
       }
       .chip-copy { background: rgba(67,192,110,.16); color: var(--ok); }
       .chip-lossless { background: rgba(237,169,63,.16); color: var(--warn); }
+      .chip-compress { background: rgba(90,160,255,.16); color: #7db4ff; }
       .plan-detail { font-size: 13px; color: var(--muted); margin: 8px 0 0; }
       .plan-detail b { color: var(--text); }
 
@@ -237,6 +238,42 @@
       .mode-picker { margin-top: 16px; }
       .mode-picker label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
 
+      /* ---------- convert / compress mode switch ---------- */
+      .conv-mode-switch { display: flex; gap: 6px; margin-top: 16px; padding: 4px; border: 1px solid rgba(255,255,255,.1); border-radius: 999px; background: rgba(0,0,0,.25); }
+      .conv-mode-switch button { flex: 1; min-height: 38px; padding: 6px 0; border-radius: 999px; font-size: 14px; }
+      .conv-mode-switch button.active { background: var(--grad); border: none; color: #fff; font-weight: 600; }
+
+      /* ---------- compression panel ---------- */
+      .comp-panel { margin-top: 16px; }
+      .comp-presets { display: flex; flex-wrap: wrap; gap: 6px; }
+      .comp-presets button { min-height: 34px; padding: 4px 14px; font-size: 12.5px; border-radius: 999px; }
+      .comp-presets button.active { background: var(--grad); border: none; color: #fff; }
+      .comp-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
+      .comp-grid label { display: block; font-size: 13px; color: var(--muted); }
+      .comp-grid select { display: block; width: 100%; margin-top: 5px; min-height: 40px; padding: 6px 10px; border-radius: 10px; background: rgba(0,0,0,.3); color: var(--text); border: 1px solid rgba(255,255,255,.14); font-size: 14px; }
+      .comp-crf { margin-top: 14px; }
+      .comp-crf label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
+      .comp-crf label span { color: var(--text); font-family: var(--mono); }
+      .comp-crf input[type="range"] { width: 100%; }
+      .comp-crf-scale { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
+      .comp-target-toggle { display: flex; align-items: center; gap: 8px; margin-top: 14px; font-size: 13px; color: var(--text); }
+      .comp-target { margin-top: 10px; }
+      .comp-target-pcts { display: flex; gap: 6px; }
+      .comp-target-pcts button { min-height: 32px; padding: 3px 12px; font-size: 12.5px; border-radius: 999px; }
+      .comp-target-pcts button.active { background: var(--grad); border: none; color: #fff; }
+      .comp-target-mb { display: block; margin-top: 10px; font-size: 13px; color: var(--muted); }
+      .comp-target-mb input { width: 90px; min-height: 36px; padding: 4px 8px; border-radius: 8px; background: rgba(0,0,0,.3); color: var(--text); border: 1px solid rgba(255,255,255,.14); font-size: 14px; }
+      .comp-est { margin-top: 16px; padding: 12px; border: 1px solid rgba(255,255,255,.1); border-radius: 12px; background: rgba(0,0,0,.22); }
+      .comp-est-row { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+      .comp-est-row:first-child { margin-top: 0; }
+      .comp-est-row span { flex: 0 0 92px; font-size: 12px; color: var(--muted); }
+      .comp-est-row b { flex: 0 0 auto; font-size: 12.5px; font-family: var(--mono); font-weight: 600; }
+      .comp-bar { flex: 1; height: 12px; border-radius: 6px; background: rgba(255,255,255,.08); overflow: hidden; }
+      .comp-bar-in { height: 100%; background: rgba(255,255,255,.45); border-radius: 6px; }
+      .comp-bar-out { height: 100%; background: var(--grad); border-radius: 6px; transition: width .2s; }
+      .comp-bar-out.over { background: var(--warn); }
+      .comp-est-note { margin: 10px 0 0; font-size: 12.5px; color: var(--muted); }
+
       .large-note { color: var(--warn); font-weight: 600; }
       .extreme-note { color: var(--warn); font-size: 13px; margin: 4px 0 0; }
 
@@ -315,8 +352,11 @@
       .zoom-layer {
         position: absolute; inset: 0;
         transform-origin: 0 0;
-        will-change: transform;
       }
+      /* will-change only while actually zooming/panning: a
+         permanent compositing layer around a playing video is
+         expensive on iOS and makes heavy videos stutter. */
+      .zoom-stage.zoomed .zoom-layer, .zoom-stage.panning .zoom-layer { will-change: transform; }
       .zoom-media { position: absolute; inset: 0; }
       .zoom-stage.zoomed { cursor: grab; }
       .zoom-stage.panning { cursor: grabbing; }
@@ -351,6 +391,7 @@
       .ed-clock { font-family: var(--mono); font-size: 13.5px; color: var(--muted); }
       .ed-clock b { color: var(--text); font-weight: 600; }
       .ed-transport .chip-btn { margin-left: auto; }
+      .ed-proxy-status { margin: 10px 2px 0; font-size: 12.5px; color: var(--muted); }
 
       .ed-timeline {
         position: relative; height: 98px; margin-top: 12px;

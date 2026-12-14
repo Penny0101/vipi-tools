@@ -41,13 +41,13 @@
         var VIDEO_PLAYABLE = ['h264', 'hevc', 'mpeg4'];
         var AUDIO_PLAYABLE = ['aac', 'mp3', 'alac'];
         var AUDIO_COPY_PLAYABLE = ['aac', 'mp3'];
-        var OK_EXT = ['mpg', 'mpeg', 'vob', 'm2v', 'ts', 'm2ts', 'mts'];
+        var OK_EXT = ['mp4', 'mov', 'm4v', 'mkv', 'webm', 'avi', 'ts', 'm2ts', 'mts', 'm2t', 'mpg', 'mpeg', 'vob', 'm2v', '3gp', '3g2', 'wmv', 'flv', 'f4v', 'ogv', 'asf'];
         var TS_EXT = ['ts', 'm2ts', 'mts'];
 
         // App version, shown at the right end of the tab bar so it
         // is always visible on every tab. Bump this one constant on
         // each release; the label renders as "v" + APP_VERSION.
-        var APP_VERSION = '0.0.11';
+        var APP_VERSION = '0.1.0';
 
         var $ = function (id) { return document.getElementById(id); };
         $('appVersion').textContent = 'v' + APP_VERSION;
@@ -169,13 +169,13 @@
                 // Overall progress: finished parts + this part's progress.
                 var overall = (segState.index + p) / segState.count;
                 barFill.style.width = (overall * 100).toFixed(1) + '%';
-                statusText.textContent = 'パート ' + (segState.index + 1) + ' / ' + segState.count + ' を変換中… ' + Math.round(p * 100) + '%';
+                statusText.textContent = 'パート ' + (segState.index + 1) + ' / ' + segState.count + ' を' + (convMode === 'compress' ? '圧縮中… ' : '変換中… ') + (planPassLabel ? planPassLabel + ' ' : '') + Math.round(p * 100) + '%';
                 statusSub.textContent = '全体 ' + Math.round(overall * 100) + '%';
               } else {
                 // Total part count unknown (duration not measurable):
                 // show only this part's progress.
                 barFill.style.width = (p * 100).toFixed(1) + '%';
-                statusText.textContent = 'パート ' + (segState.index + 1) + ' を変換中… ' + Math.round(p * 100) + '%';
+                statusText.textContent = 'パート ' + (segState.index + 1) + ' を' + (convMode === 'compress' ? '圧縮中… ' : '変換中… ') + (planPassLabel ? planPassLabel + ' ' : '') + Math.round(p * 100) + '%';
                 statusSub.textContent = '';
               }
               return;
@@ -187,7 +187,7 @@
               return;
             }
             barFill.style.width = (p * 100).toFixed(1) + '%';
-            statusText.textContent = '変換中… ' + Math.round(p * 100) + '%';
+            statusText.textContent = (convMode === 'compress' ? '圧縮中… ' : '変換中… ') + (planPassLabel ? planPassLabel + ' ' : '') + Math.round(p * 100) + '%';
             if (plan && plan.duration && e.time) {
               var doneSec = e.time / 1000000;
               statusSub.textContent = fmtDuration(doneSec) + ' / ' + fmtDuration(plan.duration) + ' 処理済み';
@@ -926,12 +926,12 @@
           if (OK_EXT.indexOf(ext) === -1) {
             // iOS can hand over a TS/MPEG file whose name lost its
             // extension; fall back to the MIME type it reports.
-            var typeMap = { 'video/mp2t': 'ts', 'video/mpeg': 'mpg', 'video/x-m2ts': 'm2ts', 'video/vnd.dlna.mpeg-tts': 'ts' };
+            var typeMap = { 'video/mp2t': 'ts', 'video/mpeg': 'mpg', 'video/x-m2ts': 'm2ts', 'video/vnd.dlna.mpeg-tts': 'ts', 'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/x-matroska': 'mkv', 'video/webm': 'webm', 'video/x-msvideo': 'avi', 'video/x-ms-wmv': 'wmv', 'video/x-flv': 'flv', 'video/3gpp': '3gp', 'video/ogg': 'ogv' };
             var inferred = typeMap[(file.type || '').toLowerCase()];
             if (inferred) ext = inferred;
           }
           if (OK_EXT.indexOf(ext) === -1) {
-            showError('対応していない形式です: ' + file.name + '\n対応形式: .mpg / .mpeg / .vob / .m2v / .ts / .m2ts / .mts');
+            showError('対応していない形式です: ' + file.name + '\n対応形式: MP4 / MOV / MKV / WEBM / AVI / TS / MPG など動画ファイル全般');
             return;
           }
           cleanupResult();
@@ -941,9 +941,11 @@
           plan = null;
           probedInfo = null;
           modePicker.classList.add('hidden');
+          $('compPanel').classList.add('hidden');
           currentFile = file;
           inputName = 'input.' + ext;
-          outputName = file.name.replace(/\.[^.]+$/, '') + '.mp4';
+          convBaseName = file.name.replace(/\.[^.]+$/, '');
+          outputName = convBaseName + (convMode === 'compress' ? '_compressed.mp4' : '.mp4');
 
           $('infoName').textContent = file.name;
           $('infoSize').textContent = fmtSize(file.size);
@@ -1002,13 +1004,17 @@
           var video = null, audio = null, duration = null;
           var dm = /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(logText);
           if (dm) duration = (+dm[1]) * 3600 + (+dm[2]) * 60 + (+dm[3]);
+          var obm = /bitrate:\s*(\d+)\s*kb\/s/.exec(logText);
+          var overallBitrate = obm ? (+obm[1]) * 1000 : 0;
+          var rotm = /rotation of (-?\d+(?:\.\d+)?) degrees/.exec(logText) || /rotate\s*:\s*(-?\d+)/.exec(logText);
+          var rotation = rotm ? ((Math.round(Math.abs(+rotm[1])) % 360) + 360) % 360 : 0;
           var re = /Stream #\d+:\d+(?:\[[^\]]*\])?(?:\([^)]*\))?\s*:\s*(Video|Audio):\s*([A-Za-z0-9_]+)([^\n]*)/g;
           var PROFILES = ['High 4:4:4 Predictive', 'High 4:2:2', 'High 10', 'Constrained Baseline', 'Baseline', 'Main', 'High'];
           var m;
           while ((m = re.exec(logText)) !== null) {
             if (m[1] === 'Video' && !video) {
-              var res = /(\d{2,5})x(\d{2,5})/.exec(m[4] || '');
               var seg = m[0] || '';
+              var res = /(\d{2,5})x(\d{2,5})/.exec(seg);
               var profile = '';
               for (var pi = 0; pi < PROFILES.length; pi++) {
                 if (seg.indexOf('(' + PROFILES[pi] + ')') !== -1 || seg.indexOf('(' + PROFILES[pi] + ' ') !== -1) { profile = PROFILES[pi]; break; }
@@ -1034,13 +1040,50 @@
                   }
                 }
               }
-              video = { codec: m[2].toLowerCase(), res: res ? res[1] + '×' + res[2] : '', profile: profile, color: color };
+              var fpsm = /(\d+(?:\.\d+)?)\s*fps/.exec(seg) || /(\d+(?:\.\d+)?)\s*tbr/.exec(seg);
+              var pfm = /\b(yuvj?\d+p\d*(?:le|be)?|yuvj?\d+p|nv12|nv21|gbrp\d*|rgb\d+|bgr\d+)\b/.exec(seg);
+              var vbm = /(\d+)\s*kb\/s/.exec(seg);
+              video = { codec: m[2].toLowerCase(), res: res ? res[1] + '×' + res[2] : '',
+                w: res ? +res[1] : 0, h: res ? +res[2] : 0,
+                fps: fpsm ? +fpsm[1] : 0, pixFmt: pfm ? pfm[1] : '',
+                bitrate: vbm ? (+vbm[1]) * 1000 : 0,
+                profile: profile, color: color };
             } else if (m[1] === 'Audio' && !audio) {
-              var sr = /(\d+)\s*Hz/.exec(m[4] || '');
-              audio = { codec: m[2].toLowerCase(), sr: sr ? sr[1] + ' Hz' : '' };
+              var sr = /(\d+)\s*Hz/.exec(m[0] || '');
+              var abm = /(\d+)\s*kb\/s/.exec(m[0] || '');
+              audio = { codec: m[2].toLowerCase(), sr: sr ? sr[1] + ' Hz' : '', bitrate: abm ? (+abm[1]) * 1000 : 0 };
             }
           }
-          return { video: video, audio: audio, duration: duration };
+          return { video: video, audio: audio, duration: duration, rotation: rotation, overallBitrate: overallBitrate };
+        }
+
+        // Display dimensions (rotation applied): phone videos are
+        // often stored landscape with a 90-degree rotation flag.
+        function infoDisplayDims(info) {
+          var v = info && info.video;
+          if (!v || !v.w || !v.h) return { w: 0, h: 0 };
+          var rot = (info && info.rotation) || 0;
+          return (rot === 90 || rot === 270) ? { w: v.h, h: v.w } : { w: v.w, h: v.h };
+        }
+
+        // Can this video stream be copied into an MP4 that
+        // iPhone/Safari will actually decode? H.264 needs an
+        // 8-bit 4:2:0 pixel format and a decodable profile
+        // (High 10 / 4:2:2 / 4:4:4 must be re-encoded); HEVC
+        // copies with the hvc1 tag; MPEG-4 Part 2 does not play
+        // in Safari and is re-encoded.
+        function videoCopyPlayable(v) {
+          if (!v) return false;
+          var ok420 = /^(yuvj?420p|nv12|nv21)$/.test(v.pixFmt || '');
+          if (v.codec === 'h264') {
+            var allowed = ['High', 'Main', 'Baseline', 'Constrained Baseline'];
+            return ok420 && allowed.indexOf(v.profile || '') !== -1;
+          }
+          if (v.codec === 'hevc') return ok420;
+          return false;
+        }
+        function videoCopyAnyCodec(v) {
+          return !!v && ['h264', 'hevc', 'mpeg4'].indexOf(v.codec) !== -1;
         }
 
         // srcName/dstName default to the MEMFS names; conversion of a
@@ -1057,7 +1100,9 @@
           // media data itself is never re-encoded or copied.
           var movflags = '+faststart';
           var v = info.video, a = info.audio;
-          var videoCopy = VIDEO_PLAYABLE.indexOf(v.codec) !== -1;
+          var vCopyPlay = videoCopyPlayable(v);
+          var vCopyAny = videoCopyAnyCodec(v);
+          var videoCopy = vCopyPlay;
           // Copy mode keeps the old rule (alac audio may stay as-is).
           var audioCopyAny = !a || AUDIO_PLAYABLE.indexOf(a.codec) !== -1;
           var args;
@@ -1074,27 +1119,32 @@
           // (ADTS header -> AudioSpecificConfig); the audio data is
           // not re-encoded, so the copy stays lossless.
           var srcIsTs = TS_EXT.indexOf(extOf(src)) !== -1;
-          function tsOutputArgs(audioWillCopy) {
-            var extra = [];
-            if (!srcIsTs) return extra;
-            extra.push('-avoid_negative_ts', 'make_zero');
-            if (audioWillCopy && a && a.codec === 'aac') extra.push('-bsf:a', 'aac_adtstoasc');
+          function outputArgs(audioWillCopy) {
+            // Re-base timestamps for every source (TS does not
+            // start at zero; MKV/AVI can carry negative ones),
+            // and rewrite TS ADTS AAC framing when copying it.
+            var extra = ['-avoid_negative_ts', 'make_zero'];
+            if (srcIsTs && audioWillCopy && a && a.codec === 'aac') extra.push('-bsf:a', 'aac_adtstoasc');
             return extra;
           }
           if (videoCopy && audioCopyAny) {
-            args = ['-y', '-fflags', '+fastseek', '-i', src, '-c', 'copy'].concat(tsOutputArgs(true), ['-movflags', movflags, dst]);
+            args = ['-y', '-fflags', '+fastseek', '-i', src, '-c', 'copy'];
+            if (v.codec === 'hevc') args.push('-tag:v', 'hvc1');
+            args = args.concat(outputArgs(true), ['-movflags', movflags, dst]);
             modeKey = 'copy'; modeLabel = 'ストリームコピー';
             detail = '映像・音声とも再エンコードせずそのままコピーします。<b>完全無劣化で最速</b>です。画質モードは使いません。' +
                      (srcIsTs && a && a.codec === 'aac' ? ' TSのAACはMP4に合わせてフレーミングだけを変換(ADTS→ASC)しますが、音声データ自体は無劣化です。' : '');
           } else if (quality === 'lossless') {
             args = ['-y', '-i', src, '-threads', '1'];
+            videoCopy = vCopyAny;
             if (videoCopy) {
               args.push('-c:v', 'copy');
+              if (v.codec === 'hevc') args.push('-tag:v', 'hvc1');
             } else {
               args.push('-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '0', '-pix_fmt', 'yuv420p', '-tag:v', 'avc1');
             }
             if (a) args.push('-c:a', audioCopyAny ? 'copy' : 'alac');
-            args = args.concat(tsOutputArgs(audioCopyAny));
+            args = args.concat(outputArgs(audioCopyAny));
             args.push('-movflags', movflags, dst);
             modeKey = 'lossless';
             modeLabel = videoCopy ? '音声のみロスレス変換(保管用)' : '完全無劣化変換(保管用)';
@@ -1113,6 +1163,7 @@
             args = ['-y', '-i', src, '-threads', '1'];
             if (videoCopy) {
               args.push('-c:v', 'copy');
+              if (v.codec === 'hevc') args.push('-tag:v', 'hvc1');
             } else {
               args.push('-c:v', 'libx264', '-preset', 'superfast', '-crf', '10', '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-tag:v', 'avc1');
             }
@@ -1120,7 +1171,7 @@
               if (audioCopy) args.push('-c:a', 'copy');
               else args.push('-c:a', 'aac', '-b:a', '320k');
             }
-            args = args.concat(tsOutputArgs(audioCopy));
+            args = args.concat(outputArgs(audioCopy));
             args.push('-movflags', movflags, dst);
             modeKey = 'playable';
             modeLabel = videoCopy ? '音声のみ変換(再生優先)' : '再生優先変換';
@@ -1135,6 +1186,152 @@
             modeKey: modeKey, modeLabel: modeLabel, detail: detail,
             quality: modeKey === 'copy' ? 'copy' : (quality === 'lossless' ? 'lossless' : 'playable')
           };
+        }
+
+        /* ============================================================
+           Compression mode (動画圧縮): re-encode to a smaller
+           iPhone-playable MP4 with detailed, user-chosen settings
+           and a live size estimate. Two control styles:
+           quality (CRF + resolution/fps/audio) and target size
+           (two-pass ABR that lands on the requested bytes).
+           ============================================================ */
+        var convMode = 'convert'; // 'convert' | 'compress'
+        var convBaseName = 'output';
+        var COMP_PRESETS = {
+          high: { label: '高画質', res: 'orig', crf: 20, audio: '192' },
+          balance: { label: 'バランス', res: '1080', crf: 24, audio: '128' },
+          light: { label: '軽量', res: '720', crf: 28, audio: '96' },
+          lightest: { label: '最軽量', res: '480', crf: 32, audio: '64' },
+          custom: { label: 'カスタム' }
+        };
+        var compSettings = { preset: 'balance', res: '1080', crf: 24, fps: 0, audio: '128', speed: 'superfast', targetMode: false, targetPct: 50, targetMB: 0 };
+        function compOutDims(info) {
+          var d = infoDisplayDims(info);
+          if (!d.w || !d.h) return { w: 0, h: 0 };
+          if (compSettings.res === 'orig') return { w: d.w, h: d.h };
+          var H = parseInt(compSettings.res, 10);
+          if (Math.min(d.w, d.h) <= H) return { w: d.w, h: d.h };
+          var ow, oh;
+          if (d.w >= d.h) { oh = H; ow = Math.round(d.w * H / d.h / 2) * 2; }
+          else { ow = H; oh = Math.round(d.h * H / d.w / 2) * 2; }
+          return { w: ow, h: oh };
+        }
+        function compAudioBps(info) {
+          if (!info.audio || compSettings.audio === 'none') return 0;
+          if (compSettings.audio === 'orig') return info.audio.bitrate || 128000;
+          return parseInt(compSettings.audio, 10) * 1000;
+        }
+        // Size estimate. CRF bitrate is content-dependent, so the
+        // estimate uses a bits-per-pixel model (0.10 bpp at CRF 23,
+        // halving every +6 CRF, preset efficiency factor) capped
+        // by the source bitrate, and is shown as a range. Target
+        // mode is exact by construction (two-pass ABR).
+        function compEstimate(info) {
+          var dur = info.duration || 0;
+          var dims = compOutDims(info);
+          var fps = compSettings.fps > 0 ? compSettings.fps : (info.video.fps || 30);
+          var aBps = compAudioBps(info);
+          var est = null, low = null, high = null, target = null;
+          if (compSettings.targetMode) {
+            target = compSettings.targetMB > 0 ? compSettings.targetMB * 1024 * 1024
+              : (currentFile ? currentFile.size * compSettings.targetPct / 100 : 0);
+            est = target; low = target * 0.95; high = target * 1.05;
+          } else if (dur > 0 && dims.w > 0) {
+            var bpp = 0.11 * Math.pow(2, (23 - compSettings.crf) / 6);
+            var factor = compSettings.speed === 'medium' ? 1.0 : (compSettings.speed === 'veryfast' ? 1.06 : 1.12);
+            var vBps = dims.w * dims.h * fps * bpp * factor;
+            var srcVBps = info.video.bitrate || (info.overallBitrate ? Math.max(0, info.overallBitrate - aBps) : 0);
+            if (srcVBps > 0) vBps = Math.min(vBps, srcVBps * 1.02);
+            est = (vBps + aBps) * dur / 8;
+            low = est * 0.65; high = est * 1.5;
+          }
+          return { est: est, low: low, high: high, target: target, dims: dims, fps: fps, aBps: aBps };
+        }
+        function buildCompressPlan(info, srcName, dstName) {
+          var src = srcName || inputName;
+          var dst = dstName || 'output.mp4';
+          var a = info.audio;
+          var dims = compOutDims(info);
+          var vf = [];
+          if (compSettings.fps > 0) vf.push('fps=' + compSettings.fps);
+          if (compSettings.res !== 'orig') {
+            var H = parseInt(compSettings.res, 10);
+            var d = infoDisplayDims(info);
+            if (d.w && d.h) { if (Math.min(d.w, d.h) > H) vf.push('scale=' + dims.w + ':' + dims.h); }
+            else vf.push("scale=w='if(gte(iw,ih),-2,min(iw," + H + "))':h='if(gte(iw,ih),min(ih," + H + "),-2)'");
+          }
+          var audioArgs = [], audioCopy = false;
+          if (compSettings.audio === 'none') audioArgs = ['-an'];
+          else if (a) {
+            if (compSettings.audio === 'orig' && (a.codec === 'aac' || a.codec === 'mp3')) { audioArgs = ['-c:a', 'copy']; audioCopy = true; }
+            else audioArgs = ['-c:a', 'aac', '-b:a', (compSettings.audio === 'orig' ? '192' : compSettings.audio) + 'k'];
+          }
+          var est = compEstimate(info);
+          var passes = null, args;
+          var base = ['-y', '-i', src];
+          if (vf.length) base.push('-vf', vf.join(','));
+          if (compSettings.targetMode && info.duration > 0 && est.target > 0) {
+            var vBps = Math.max(60000, Math.floor(est.target * 8 / info.duration) - est.aBps);
+            var common = base.concat(['-c:v', 'libx264', '-preset', compSettings.speed, '-b:v', String(vBps), '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-tag:v', 'avc1']);
+            passes = [
+              common.concat(['-pass', '1', '-passlogfile', 'vipi-pass', '-an', '-f', 'null', 'vipi-null.out']),
+              common.concat(['-pass', '2', '-passlogfile', 'vipi-pass'], audioArgs, ['-avoid_negative_ts', 'make_zero', '-movflags', '+faststart', dst])
+            ];
+            args = passes[1];
+          } else {
+            args = base.concat(['-c:v', 'libx264', '-preset', compSettings.speed, '-crf', String(compSettings.crf), '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-tag:v', 'avc1'], audioArgs, ['-avoid_negative_ts', 'make_zero', '-movflags', '+faststart', dst]);
+          }
+          var presetLabel = COMP_PRESETS[compSettings.preset] ? COMP_PRESETS[compSettings.preset].label : 'カスタム';
+          var detail = '映像: <b>H.264 ' + (compSettings.targetMode ? '目標容量 ' + fmtSize(est.target) + '（2パス）' : 'CRF ' + compSettings.crf) + '</b>' +
+            ' / 解像度: <b>' + (dims.w ? dims.w + '×' + dims.h : '元のまま') + '</b>' +
+            (a ? ' / 音声: <b>' + (compSettings.audio === 'none' ? 'なし' : (audioCopy ? 'コピー' : 'AAC ' + (compSettings.audio === 'orig' ? '192' : compSettings.audio) + 'kbps')) + '</b>' : ' / 音声: なし') +
+            '。出力は iPhone で再生できる MP4 です。';
+          return {
+            videoCodec: info.video.codec, audioCodec: a ? a.codec : null,
+            videoCopy: false, audioCopy: audioCopy,
+            duration: info.duration, args: args, passes: passes,
+            modeKey: 'compress', modeLabel: '圧縮（' + presetLabel + '）', detail: detail,
+            quality: 'compress',
+            estBytes: est.est, estLow: est.low, estHigh: est.high, targetBytes: est.target
+          };
+        }
+        function buildCurrentPlan(info, srcName, dstName) {
+          if (convMode === 'compress') return buildCompressPlan(info, srcName, dstName);
+          return buildPlan(info, qualitySelect.value, srcName, dstName);
+        }
+        // Run a plan's exec passes in order (1 normally, 2 for
+        // target-size compression). Resolves with the first
+        // non-zero code, or 0. Passlog files are cleaned up.
+        var planPassLabel = '';
+        function execPlanPasses(pl) {
+          var list = (pl && pl.passes && pl.passes.length) ? pl.passes : [pl.args];
+          var i = 0;
+          function next() {
+            if (i >= list.length) { planPassLabel = ''; return Promise.resolve(0); }
+            planPassLabel = list.length > 1 ? ('パス ' + (i + 1) + '/' + list.length) : '';
+            return ffmpeg.exec(list[i]).then(function (code) {
+              i++;
+              if (code !== 0) { planPassLabel = ''; return code; }
+              return next();
+            });
+          }
+          return next().then(function (code) {
+            deleteFileSafe('vipi-pass-0.log');
+            deleteFileSafe('vipi-pass-0.log.mbtree');
+            deleteFileSafe('vipi-null.out');
+            return code;
+          });
+        }
+        function renderSizeCompare(outBytes) {
+          var show = convMode === 'compress' && !!currentFile;
+          $('rowInSize').classList.toggle('hidden', !show);
+          $('rowReduction').classList.toggle('hidden', !show);
+          if (!show) return;
+          $('inSize').textContent = fmtSize(currentFile.size);
+          var red = Math.round((1 - outBytes / currentFile.size) * 100);
+          $('outReduction').textContent = red > 0
+            ? '約 ' + red + '% 削減（' + fmtSize(currentFile.size) + ' → ' + fmtSize(outBytes) + '）'
+            : '削減なし（' + fmtSize(currentFile.size) + ' → ' + fmtSize(outBytes) + '）';
         }
 
         function qualityNoteText(quality) {
@@ -1165,18 +1362,95 @@
           var modeEl = $('infoMode');
           modeEl.innerHTML = '';
           var c = document.createElement('span');
-          c.className = 'chip ' + (plan.modeKey === 'copy' ? 'chip-copy' : 'chip-lossless');
+          c.className = 'chip ' + (plan.modeKey === 'copy' ? 'chip-copy' : (plan.modeKey === 'compress' ? 'chip-compress' : 'chip-lossless'));
           c.textContent = plan.modeLabel;
           modeEl.appendChild(c);
           $('infoModeDetail').innerHTML = plan.detail;
           $('rowMode').classList.remove('hidden');
           qualityNote.textContent = qualityNoteText(qualitySelect.value);
-          modePicker.classList.remove('hidden');
+          modePicker.classList.toggle('hidden', convMode !== 'convert');
+          $('compPanel').classList.toggle('hidden', convMode !== 'compress');
+          if (convMode === 'compress') renderCompEstimate();
         }
+
+        function renderCompEstimate() {
+          if (!probedInfo || !currentFile) return;
+          var est = compEstimate(probedInfo);
+          var inSize = currentFile.size;
+          $('compEstIn').textContent = fmtSize(inSize) + (probedInfo.duration ? ' / ' + fmtDuration(probedInfo.duration) : '');
+          $('compBarIn').style.width = '100%';
+          if (est.est == null || !(est.est > 0)) {
+            $('compEstOut').textContent = '見積もり不可';
+            $('compBarOut').style.width = '0%';
+            $('compEstNote').textContent = '長さが取得できないため、容量の目安を表示できません。';
+            return;
+          }
+          var pct = Math.max(0, Math.min(100, est.est / inSize * 100));
+          $('compBarOut').style.width = pct.toFixed(1) + '%';
+          $('compBarOut').classList.toggle('over', est.est >= inSize);
+          $('compEstOut').textContent = compSettings.targetMode
+            ? '約 ' + fmtSize(est.est)
+            : '約 ' + fmtSize(est.low) + ' 〜 ' + fmtSize(est.high);
+          var red = Math.round((1 - est.est / inSize) * 100);
+          $('compEstNote').textContent = est.est >= inSize
+            ? '元のファイルより大きくなる可能性があります。画質を下げるか、解像度を下げてください。'
+            : '約 ' + red + '% 削減の見込みです（映像の内容により前後します）。' + (est.dims.w ? ' 出力解像度 ' + est.dims.w + '×' + est.dims.h + '。' : '');
+        }
+
+        function setConvMode(m) {
+          convMode = m;
+          $('modeConvertBtn').classList.toggle('active', m === 'convert');
+          $('modeCompressBtn').classList.toggle('active', m === 'compress');
+          $('modeConvertBtn').setAttribute('aria-pressed', m === 'convert' ? 'true' : 'false');
+          $('modeCompressBtn').setAttribute('aria-pressed', m === 'compress' ? 'true' : 'false');
+          outputName = convBaseName + (m === 'compress' ? '_compressed.mp4' : '.mp4');
+          convertBtn.innerHTML = m === 'compress' ? 'Compress <small>圧縮</small>' : 'Convert <small>変換</small>';
+          if (probedInfo && !busy) { plan = buildCurrentPlan(probedInfo); renderPlan(); }
+        }
+        $('modeConvertBtn').addEventListener('click', function () { setConvMode('convert'); });
+        $('modeCompressBtn').addEventListener('click', function () { setConvMode('compress'); });
+        function compSyncControls() {
+          $('compRes').value = compSettings.res;
+          $('compFps').value = String(compSettings.fps);
+          $('compAudio').value = compSettings.audio;
+          $('compSpeed').value = compSettings.speed;
+          $('compCrf').value = String(compSettings.crf);
+          $('compCrfVal').textContent = 'CRF ' + compSettings.crf;
+          $('compTargetOn').checked = compSettings.targetMode;
+          $('compTargetBox').classList.toggle('hidden', !compSettings.targetMode);
+          $('compTargetMB').value = compSettings.targetMB > 0 ? String(compSettings.targetMB) : '';
+          var chips = document.querySelectorAll('[data-comp-preset]');
+          for (var i = 0; i < chips.length; i++) chips[i].classList.toggle('active', chips[i].getAttribute('data-comp-preset') === compSettings.preset);
+          var pcts = document.querySelectorAll('[data-comp-pct]');
+          for (var j = 0; j < pcts.length; j++) pcts[j].classList.toggle('active', !(compSettings.targetMB > 0) && parseInt(pcts[j].getAttribute('data-comp-pct'), 10) === compSettings.targetPct);
+        }
+        function compChanged() {
+          compSyncControls();
+          if (probedInfo && !busy) { plan = buildCurrentPlan(probedInfo); renderPlan(); }
+        }
+        document.querySelectorAll('[data-comp-preset]').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            var key = btn.getAttribute('data-comp-preset');
+            compSettings.preset = key;
+            var p = COMP_PRESETS[key];
+            if (p && key !== 'custom') { compSettings.res = p.res; compSettings.crf = p.crf; compSettings.audio = p.audio; compSettings.fps = 0; }
+            compChanged();
+          });
+        });
+        $('compRes').addEventListener('change', function () { compSettings.preset = 'custom'; compSettings.res = this.value; compChanged(); });
+        $('compFps').addEventListener('change', function () { compSettings.preset = 'custom'; compSettings.fps = parseInt(this.value, 10) || 0; compChanged(); });
+        $('compAudio').addEventListener('change', function () { compSettings.preset = 'custom'; compSettings.audio = this.value; compChanged(); });
+        $('compSpeed').addEventListener('change', function () { compSettings.preset = 'custom'; compSettings.speed = this.value; compChanged(); });
+        $('compCrf').addEventListener('input', function () { compSettings.preset = 'custom'; compSettings.crf = parseInt(this.value, 10) || 24; compChanged(); });
+        $('compTargetOn').addEventListener('change', function () { compSettings.targetMode = this.checked; compChanged(); });
+        document.querySelectorAll('[data-comp-pct]').forEach(function (btn) {
+          btn.addEventListener('click', function () { compSettings.targetPct = parseInt(btn.getAttribute('data-comp-pct'), 10) || 50; compSettings.targetMB = 0; compChanged(); });
+        });
+        $('compTargetMB').addEventListener('input', function () { compSettings.targetMB = parseInt(this.value, 10) || 0; compChanged(); });
 
         qualitySelect.addEventListener('change', function () {
           if (!probedInfo || busy) return;
-          plan = buildPlan(probedInfo, qualitySelect.value);
+          plan = buildCurrentPlan(probedInfo);
           renderPlan();
         });
 
@@ -1240,16 +1514,31 @@
               return deleteFileSafe(probeName).then(function () { return info; });
             })
             .then(function (info) {
+              // Head-slice limits: an MP4/MOV whose moov atom sits
+              // at the end yields no streams from a head slice,
+              // and a large file's duration cannot be measured
+              // from a slice. Mount the file zero-copy and probe
+              // it whole in those cases (the mount is released
+              // again; conversion re-prepares its own input).
+              var needFull = !info.video || (currentFile.size > HEAD_PROBE_BYTES && !info.duration);
+              if (!needFull) return info;
+              statusText.textContent = 'ファイル全体を確認しています…';
+              return prepareInputPreferWorkerFS().then(function (prepared) {
+                return probeAccessiblePath(prepared.path).then(function (full) {
+                  return cleanupPreparedInput().then(function () {
+                    return (full && full.video) ? full : info;
+                  });
+                });
+              }).catch(function () {
+                return cleanupPreparedInput().then(function () { return info; });
+              });
+            })
+            .then(function (info) {
               if (!info.video) {
                 throw new Error('映像ストリームが見つかりませんでした。対応していないファイルの可能性があります。');
               }
-              // A head slice cannot measure the total duration of a
-              // large file (and may report a wrong one), so duration is
-              // kept only when the slice WAS the whole file. Planning
-              // and conversion never depend on it.
-              if (currentFile.size > HEAD_PROBE_BYTES) info.duration = null;
               probedInfo = info;
-              plan = buildPlan(info, qualitySelect.value);
+              plan = buildCurrentPlan(info);
               renderPlan();
 
               probeBtn.classList.add('hidden');
@@ -1279,7 +1568,7 @@
             if (busy) {
               var el = $('statusSub');
               // keep progress sub-line if it has stream info; append elapsed on title side
-              progressTitle.textContent = (segmenting ? '分割変換中…' : (plan && plan.modeKey === 'copy' ? 'コピー中…' : '変換中…')) + '(経過 ' + fmtElapsed(Date.now() - startTime) + ')';
+              progressTitle.textContent = (segmenting ? (convMode === 'compress' ? '分割圧縮中…' : '分割変換中…') : (plan && plan.modeKey === 'copy' ? 'コピー中…' : (plan && plan.modeKey === 'compress' ? '圧縮中…' : '変換中…'))) + '(経過 ' + fmtElapsed(Date.now() - startTime) + ')';
             }
           }, 1000);
         }
@@ -1300,7 +1589,7 @@
             if (!info.video) {
               throw new Error('検証に失敗したため「成功」にはしませんでした: 出力ファイルに映像ストリームが見つかりませんでした。別の画質モードで試すか、短いファイルで試してください。');
             }
-            if (plan && plan.quality === 'playable' && info.video.codec === 'h264') {
+            if (plan && (plan.quality === 'playable' || plan.quality === 'compress') && info.video.codec === 'h264') {
               var allowed = ['High', 'Main', 'Baseline', 'Constrained Baseline'];
               if (allowed.indexOf(info.video.profile || '') === -1) {
                 throw new Error('検証に失敗したため「成功」にはしませんでした: 出力映像のプロファイルが「' + (info.video.profile || '不明') + '」で、iPhoneで再生できない可能性があります。素材の映像がコピーされた場合は、コピー元自体が再生非対応プロファイルの可能性があります。');
@@ -1323,9 +1612,9 @@
           convertBtn.disabled = true;
           resultPanel.classList.add('hidden');
           progressPanel.classList.remove('hidden');
-          progressTitle.textContent = plan.modeKey === 'copy' ? 'コピー中…' : '変換中…';
+          progressTitle.textContent = plan.modeKey === 'copy' ? 'コピー中…' : (plan.modeKey === 'compress' ? '圧縮中…' : '変換中…');
           barFill.style.width = '0%';
-          statusText.textContent = plan.modeKey === 'copy' ? 'コピーしています…' : '変換しています…';
+          statusText.textContent = plan.modeKey === 'copy' ? 'コピーしています…' : (plan.modeKey === 'compress' ? '圧縮しています…' : '変換しています…');
           statusSub.textContent = '';
           progressPanel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
           startTimer();
@@ -1345,9 +1634,9 @@
             })
             .then(function (prepared) {
               checkCancelled();
-              plan = buildPlan(probedInfo, qualitySelect.value, prepared.path, 'output.mp4');
-              statusText.textContent = plan.modeKey === 'copy' ? 'コピーしています…' : '変換しています…';
-              return ffmpeg.exec(plan.args);
+              plan = buildCurrentPlan(probedInfo, prepared.path, 'output.mp4');
+              statusText.textContent = plan.modeKey === 'copy' ? 'コピーしています…' : (plan.modeKey === 'compress' ? '圧縮しています…' : '変換しています…');
+              return execPlanPasses(plan);
             })
             .then(function (code) {
               if (cancelled) return undefined;
@@ -1381,6 +1670,7 @@
               downloadBtn.setAttribute('download', outputName);
               $('outName').textContent = outputName;
               $('outSize').textContent = fmtSize(resultBlob.size);
+              renderSizeCompare(resultBlob.size);
               $('outMode').textContent = plan.modeLabel;
               $('outVerify').textContent = '合格 — 映像 ' + verifiedInfo.video.codec + (verifiedInfo.video.profile ? ' (' + verifiedInfo.video.profile + ')' : '') + (verifiedInfo.video.res ? ' ' + verifiedInfo.video.res : '');
               $('outTime').textContent = fmtElapsed(Date.now() - startTime);
@@ -1711,13 +2001,13 @@
 
                   // Convert this part with the standard settings, rebuilt
                   // for the segment file names.
-                  plan = buildPlan(probedInfo, qualitySelect.value, segInName, partOutName);
+                  plan = buildCurrentPlan(probedInfo, segInName, partOutName);
                   statusText.textContent = 'パート ' + (partIndex + 1) + ((totalParts > partIndex) ? ' / ' + totalParts : '') + ' を変換中…';
                   var convCode;
                   var convThrew = false;
                   logBuffer = [];
                   try {
-                    convCode = await ffmpeg.exec(plan.args);
+                    convCode = await execPlanPasses(plan);
                   } catch (convErr) {
                     if (cancelled) throw convErr;
                     // Same rule as extraction: the exec promise
@@ -1826,6 +2116,7 @@
                 applySingleSaveLayout(resultBlob.size);
                 $('outName').textContent = outputName;
                 $('outSize').textContent = fmtSize(resultBlob.size);
+                renderSizeCompare(resultBlob.size);
                 $('outMode').textContent = plan.modeLabel;
                 $('outVerify').textContent = '合格(索引の構造検証) — ' + resultParts.length + 'パートを連結 / 長さ ' + fmtDuration(joinRes.duration);
                 $('outTime').textContent = fmtElapsed(Date.now() - startTime);
@@ -2702,7 +2993,7 @@
           resultParts.forEach(function (pt) { totalSize += pt.blob.size; });
           partsSummary.textContent = asBackup
             ? '予備パート: ' + count + '個 / 合計 ' + fmtSize(totalSize) + '（連結版が再生できない場合用）'
-            : count + 'パートに分割変換(' + plan.modeLabel + ' / 合計 ' + fmtSize(totalSize) + ' / ' + fmtElapsed(Date.now() - startTime) + ')' + (note ? ' ' + note : '');
+            : count + 'パートに分割' + (convMode === 'compress' ? '圧縮' : '変換') + '(' + plan.modeLabel + ' / 合計 ' + fmtSize(totalSize) + (convMode === 'compress' && currentFile ? ' / 約' + Math.max(0, Math.round((1 - totalSize / currentFile.size) * 100)) + '%削減' : '') + ' / ' + fmtElapsed(Date.now() - startTime) + ')' + (note ? ' ' + note : '');
           partsList.innerHTML = '';
           resultParts.forEach(function (pt, idx) {
             if (!pt.url) pt.url = URL.createObjectURL(pt.blob);
@@ -2805,6 +3096,7 @@
           plan = null;
           probedInfo = null;
           modePicker.classList.add('hidden');
+          $('compPanel').classList.add('hidden');
           progressPanel.classList.add('hidden');
           probeBtn.classList.remove('hidden');
           probeBtn.disabled = false;
@@ -3249,6 +3541,7 @@
           plan = null;
           probedInfo = null;
           modePicker.classList.add('hidden');
+          $('compPanel').classList.add('hidden');
           infoPanel.classList.add('hidden');
           resultPanel.classList.add('hidden');
           progressPanel.classList.add('hidden');
@@ -3300,7 +3593,9 @@
           }
           function apply() {
             clampPan();
-            layer.style.transform = 'translate(' + tx + 'px,' + ty + 'px) scale(' + scale + ')';
+            layer.style.transform = (scale <= 1.0001 && tx === 0 && ty === 0)
+              ? 'none'
+              : 'translate(' + tx + 'px,' + ty + 'px) scale(' + scale + ')';
             stage.style.setProperty('--zoom', String(scale));
             stage.classList.toggle('zoomed', scale > 1.001);
           }
@@ -3333,7 +3628,7 @@
             scale = 1; tx = 0; ty = 0;
             lastTap = null;
             clearTimeout(tapTimer);
-            layer.style.transform = 'translate(0px,0px) scale(1)';
+            layer.style.transform = 'none';
             stage.style.setProperty('--zoom', '1');
             stage.classList.remove('zoomed');
             stage.classList.remove('panning');
@@ -3573,6 +3868,156 @@
           return false;
         }
         var edLoop = false; // loop is opt-in; playback stops at the end by default
+        /* ---- preview proxy ----
+           Heavy/long sources and formats the browser cannot
+           decode natively get a lightweight H.264 preview proxy
+           (<=720p, regular keyframes, faststart) generated in
+           the background; preview and filmstrip switch to it
+           when ready. Export always uses the ORIGINAL file, so
+           editing quality never changes. This is the structural
+           fix for heavy/long previews stalling or stuttering:
+           the preview element then decodes a small, seekable
+           stream instead of the full-resolution original. */
+        var edProxyStatus = $('edProxyStatus');
+        var edProxyURL = null, edProxyState = 'none'; // none|generating|ready|failed
+        var edProxyRunId = 0, edProxyProgressFor = null;
+        var edNativeBad = false, edMetaTimer = 0;
+        var edProxySwap = null; // {time, wasPlaying} while swapping src
+        function edPreviewSrc() { return edProxyURL || edURL; }
+        function edProxyShow(text) {
+          if (!edProxyStatus) return;
+          if (text) { edProxyStatus.textContent = text; edProxyStatus.classList.remove('hidden'); }
+          else edProxyStatus.classList.add('hidden');
+        }
+        function edCancelProxyGen() {
+          if (edProxyState !== 'generating') return;
+          edProxyRunId++;
+          edProxyState = 'none';
+          edProxyShow(null);
+          loadSeq++;
+          engineLoadPromise = null;
+          engineProgressListeners = [];
+          try { if (ffmpeg) ffmpeg.terminate(); } catch (e) {}
+          ffmpeg = null;
+          loaded = false;
+        }
+        function edResetProxyState() {
+          edCancelProxyGen();
+          edProxyRunId++;
+          if (edMetaTimer) { clearTimeout(edMetaTimer); edMetaTimer = 0; }
+          if (edProxyURL) { URL.revokeObjectURL(edProxyURL); edProxyURL = null; }
+          edProxyState = 'none';
+          edNativeBad = false;
+          edProxySwap = null;
+          edProxyShow(null);
+        }
+        function edEnsureProxyProgressHook() {
+          if (ffmpeg && edProxyProgressFor !== ffmpeg && typeof ffmpeg.on === 'function') {
+            edProxyProgressFor = ffmpeg;
+            ffmpeg.on('progress', function (e) {
+              if (edProxyState !== 'generating' || edExporting) return;
+              var p = e.progress;
+              if (!isFinite(p)) return;
+              p = Math.max(0, Math.min(1, p));
+              edProxyShow('プレビュー用に軽量化中… ' + Math.round(p * 100) + '%（書き出しは元の画質のまま）');
+            });
+          }
+        }
+        function edProxyArgs(srcPath) {
+          var very = (edDuration > 1800) || (edFile && edFile.size > 1024 * 1024 * 1024);
+          var bw = very ? 854 : 1280, bh = very ? 480 : 720;
+          var vf = "fps=30,scale='min(" + bw + ",iw)':'min(" + bh + ",ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2";
+          var args = ['-y', '-i', srcPath, '-map', '0:v:0', '-map', '0:a:0?', '-vf', vf,
+            '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', very ? '28' : '26', '-g', '60',
+            '-pix_fmt', 'yuv420p', '-tag:v', 'avc1'];
+          if (very) args.push('-maxrate', '1500k', '-bufsize', '3000k');
+          args.push('-c:a', 'aac', '-b:a', '96k', '-ac', '2', '-movflags', '+faststart', 'edproxy.mp4');
+          return args;
+        }
+        function edStartProxy(reason) {
+          if (!edFile || edProxyState === 'generating' || edProxyState === 'ready') return;
+          var myRun = ++edProxyRunId;
+          var file = edFile;
+          edProxyState = 'generating';
+          edProxyShow(reason === 'unplayable'
+            ? 'この形式は直接再生できないため、プレビュー用に変換中…'
+            : 'プレビュー用に軽量化中…（書き出しは元の画質のまま）');
+          var mounted = false;
+          loadFFmpeg(function () {})
+            .then(function () {
+              if (myRun !== edProxyRunId) throw new Error('__stale__');
+              edEnsureProxyProgressHook();
+              return edMountInput();
+            })
+            .then(function (srcPath) {
+              mounted = true;
+              if (myRun !== edProxyRunId) throw new Error('__stale__');
+              if (edNativeBad && !edDuration) {
+                return probeAccessiblePath(srcPath).then(function (info) {
+                  if (myRun !== edProxyRunId) throw new Error('__stale__');
+                  if (info && info.duration && isFinite(info.duration) && info.duration > 0) edInitDuration(info.duration);
+                  return srcPath;
+                });
+              }
+              return srcPath;
+            })
+            .then(function (srcPath) {
+              if (myRun !== edProxyRunId) throw new Error('__stale__');
+              return ffmpeg.exec(edProxyArgs(srcPath));
+            })
+            .then(function (code) {
+              if (myRun !== edProxyRunId) throw new Error('__stale__');
+              if (code !== 0) throw new Error('proxy encode failed: ' + code);
+              return ffmpeg.readFile('edproxy.mp4');
+            })
+            .then(function (data) {
+              if (myRun !== edProxyRunId || edFile !== file) throw new Error('__stale__');
+              var srcBytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+              var plainCopy = new Uint8Array(srcBytes.length);
+              plainCopy.set(srcBytes);
+              var blob = new Blob([plainCopy], { type: 'video/mp4' });
+              if (!blob.size) throw new Error('proxy empty');
+              edProxyURL = URL.createObjectURL(blob);
+              edProxyState = 'ready';
+              edSwapToProxy();
+              edProxyShow('軽量プレビューで再生中（書き出しは元の画質）');
+              edScheduleStripRebuild(150);
+            })
+            .catch(function (err) {
+              if (myRun !== edProxyRunId) return;
+              edProxyState = 'failed';
+              if (edNativeBad && !edDuration) {
+                edProxyShow(null);
+                showEdError('この動画はプレビュー用に変換できませんでした。対応していない形式の可能性があります。');
+              } else {
+                edProxyShow('軽量化に失敗したため、元の動画で再生します');
+              }
+            })
+            .then(function () {
+              deleteFileSafe('edproxy.mp4');
+              if (mounted) edUnmountInput();
+            });
+        }
+        function edSwapToProxy() {
+          if (!edProxyURL) return;
+          var wasPlaying = !edVideo.paused && !edVideo.ended;
+          var t = edVideo.currentTime || 0;
+          edProxySwap = { time: t, wasPlaying: wasPlaying };
+          edVideo.src = edProxyURL;
+          var done = false;
+          function finish() {
+            if (done) return; done = true;
+            edVideo.removeEventListener('seeked', finish);
+            edPreviewSegIdx = -1;
+            edApplyPreview();
+            edSyncPlayhead();
+            if (edProxySwap && edProxySwap.wasPlaying) edVideo.play().catch(function () {});
+            edProxySwap = null;
+          }
+          edVideo.addEventListener('seeked', finish);
+          setTimeout(finish, 4000);
+          // The loadedmetadata handler seeks to the preserved time.
+        }
         /* Kept segments ONLY, in timeline order: [{start, end,
            setting}] in SOURCE seconds. Deleting a segment removes
            it from this list, so it disappears from the timeline,
@@ -4093,6 +4538,7 @@
         var edTlContent = $('edTlContent'), edRuler = $('edRuler');
         var edBigPlay = $('edBigPlay'), edScrubTimeEl = $('edScrubTime');
         var edPps = 0, edFitPps = 0, edTlTx = 0, edStripTimer = null;
+        var edTlW = 0, edLastClock = ''; // cached layout width + clock text (no layout read per frame)
         var edScrubbing = false, edHistPendingSplit = null, edPendingSnap = null;
         var edScrubLastSeek = 0, edScrubPendingEt = null; // scrub seek throttle (heavy files)
 
@@ -4126,6 +4572,7 @@
         }
         function edLayoutTimeline() {
           if (!edDuration || !edPps) return;
+          edTlW = edTlInner.clientWidth;
           var w = edContentW();
           edTlContent.style.width = w + 'px';
           edRuler.style.width = w + 'px';
@@ -4291,7 +4738,8 @@
         function edSyncPlayhead() {
           var t = edVideo.currentTime || 0;
           var et = edSegs.length ? edSourceToEdit(t) : 0;
-          edCurTime.textContent = edFmtT(et);
+          var clockTxt = edFmtT(et);
+          if (clockTxt !== edLastClock) { edLastClock = clockTxt; edCurTime.textContent = clockTxt; }
           // Preview follows the segment under the playhead: crossing
           // a boundary swaps filter + playbackRate immediately.
           if (edDuration && edSegs.length) {
@@ -4302,7 +4750,7 @@
             // The playhead is fixed at the viewport centre; the
             // content layer scrolls so that x(edit time) sits
             // under it.
-            edTlTx = edTlInner.clientWidth / 2 - edX(et);
+            edTlTx = (edTlW || edTlInner.clientWidth) / 2 - edX(et);
             edTlContent.style.transform = 'translateX(' + edTlTx + 'px)';
           }
           if (edScrubbing) edScrubTimeEl.textContent = edFmtT(edScrubPendingEt != null ? edScrubPendingEt : et);
@@ -4501,7 +4949,7 @@
           edClearStrip();
           var token = edStripToken;
           if (!edURL || !edDuration || !isFinite(edDuration) || !edSegs.length) return;
-          var heavy = edIsHeavy();
+          var heavy = edProxyURL ? false : edIsHeavy();
           var stripW = edEditDuration() * (edPps || 10);
           var cap = heavy ? 24 : 64;
           var count = Math.max(8, Math.min(cap, Math.round(stripW / 64) || 8));
@@ -4509,7 +4957,7 @@
           hv.muted = true;
           hv.playsInline = true;
           hv.preload = 'metadata';
-          hv.src = edURL;
+          hv.src = edPreviewSrc();
           edStripVideo = hv;
           var W = heavy ? 72 : 96, H = heavy ? 51 : 68, idx = 0, dead = false;
           var seekTimer = null;
@@ -4608,6 +5056,18 @@
            seek. At the last segment's end playback stops (or
            wraps, when loop is on). */
         var edGuardRaf = 0;
+        // True when deleted gaps exist (segments do not cover the
+        // whole source contiguously). Only then does playback need
+        // the per-frame guard; plain contiguous playback runs with
+        // no rAF loop at all.
+        function edHasGaps() {
+          if (!edSegs.length || !edDuration) return false;
+          if (edSegs[0].start > 0.001) return true;
+          for (var i = 0; i + 1 < edSegs.length; i++) {
+            if (edSegs[i + 1].start > edSegs[i].end + 0.001) return true;
+          }
+          return edSegs[edSegs.length - 1].end < edDuration - 0.001;
+        }
         function edGuardCheck() {
           if (!edDuration || !edSegs.length || edVideo.paused || edVideo.ended) return false;
           var t = edVideo.currentTime || 0;
@@ -4652,7 +5112,7 @@
         edVideo.addEventListener('play', function () {
           if (!edDuration || !edSegs.length) return;
           edEnsurePlayheadKept();
-          if (!edGuardRaf) edGuardRaf = requestAnimationFrame(edGuardLoop);
+          if ((edHasGaps() || edLoop) && !edGuardRaf) edGuardRaf = requestAnimationFrame(edGuardLoop);
         });
         // Backup for throttled rAF (background tab): timeupdate
         // still gets a check in, just at a coarser grain.
@@ -4660,13 +5120,29 @@
           if (!edVideo.paused) edGuardCheck();
         });
         edVideo.addEventListener('ended', function () {
+          if (edLoop && edSegs.length && !edHasGaps()) {
+            // Gapless loop: wrap here instead of via the guard.
+            edSeekSource(edSegs[0].start);
+            edVideo.play().catch(function () {});
+            return;
+          }
           edIcoPlay.classList.remove('hidden');
           edIcoPause.classList.add('hidden');
           if (edFile) edBigPlay.classList.remove('hidden');
           edSyncPlayhead();
         });
         edVideo.addEventListener('error', function () {
-          if (edVideo.getAttribute('src')) edPreviewError.classList.remove('hidden');
+          if (!edVideo.getAttribute('src') || !edFile) return;
+          if (!edDuration && !edProxyURL) {
+            // Native decode failed (unsupported container/codec):
+            // fall back to a generated preview proxy instead of a
+            // dead preview.
+            edNativeBad = true;
+            if (edMetaTimer) { clearTimeout(edMetaTimer); edMetaTimer = 0; }
+            edStartProxy('unplayable');
+            return;
+          }
+          edPreviewError.classList.remove('hidden');
         });
         function edInitDuration(d) {
           if (edDuration) return; // already initialised for this file
@@ -4690,9 +5166,19 @@
         }
         edVideo.addEventListener('loadedmetadata', function () {
           edPreviewError.classList.add('hidden');
+          if (edMetaTimer) { clearTimeout(edMetaTimer); edMetaTimer = 0; }
           if (edZoom) edZoom.refresh(); // contain-fit to the real aspect
           var d = edVideo.duration;
-          if (isFinite(d) && d > 0) { edInitDuration(d); return; }
+          if (isFinite(d) && d > 0) {
+            edInitDuration(d);
+            if (edProxySwap) {
+              try { edVideo.currentTime = Math.min(edProxySwap.time, Math.max(0, d - 0.05)); } catch (e) {}
+            } else if (edIsHeavy()) {
+              // Let the first frames play, then lighten the preview.
+              setTimeout(function () { edStartProxy('heavy'); }, 600);
+            }
+            return;
+          }
           if (d === Infinity && !edDurFixTried) {
             // Some recordings (e.g. fragmented MP4 / TS remuxes)
             // report duration=Infinity, which used to leave the
@@ -4741,6 +5227,7 @@
           }
           edCleanupResult();
           if (edURL) { URL.revokeObjectURL(edURL); edURL = null; }
+          edResetProxyState();
           if (edZoom) edZoom.reset();
           edFile = file;
           edExt = ext;
@@ -4757,6 +5244,16 @@
           // browser, never read into memory here.
           edVideo.preload = 'auto';
           edVideo.src = edURL;
+          // If metadata never arrives the browser cannot decode
+          // this file natively (or is stuck on a huge/non-faststart
+          // file): switch to the preview-proxy path.
+          edMetaTimer = setTimeout(function () {
+            edMetaTimer = 0;
+            if (edFile === file && !edDuration && !edProxyURL) {
+              edNativeBad = true;
+              edStartProxy('unplayable');
+            }
+          }, 10000);
           edPreviewError.classList.add('hidden');
           edClearStrip();
           edCurTime.textContent = '0:00.0';
@@ -5058,6 +5555,7 @@
         async function edExport() {
           if (!edFile || busy) return;
           hideEdError();
+          edCancelProxyGen();
           busy = true; edExporting = true; edCancelled = false;
           var myRun = ++edRunId;
           edExportBtn.disabled = true;
@@ -5304,6 +5802,7 @@
           if (edZoom) edZoom.reset();
           edCleanupResult();
           if (edURL) { URL.revokeObjectURL(edURL); edURL = null; }
+          edResetProxyState();
           edFile = null;
           edDuration = 0;
           edDurFixTried = false;

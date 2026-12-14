@@ -21,7 +21,7 @@
       <header class="hero">
         <p class="brand-sub">VIDEO CONVERTER</p>
         <h1>動画変換ツール</h1>
-        <p class="lead">.mpg / .ts などの動画を、iPhone・iPad で再生できる MP4 に変換。コピー可能な素材は<strong>無劣化・最速</strong>です。</p>
+        <p class="lead">MP4・MOV・MKV・TSなど、さまざまな動画を iPhone・iPad で再生できる MP4 に変換・圧縮。コピー可能な素材は<strong>無劣化・最速</strong>です。</p>
         <ol class="steps">
           <li><span class="n">1</span>Select</li><li class="arr">→</li>
           <li><span class="n">2</span>Analyze</li><li class="arr">→</li>
@@ -36,7 +36,7 @@
           <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="M6 10l6-6 6 6"/><path d="M4 20h16"/></svg>
         </div>
         <p class="big">ファイルをドロップ</p>
-        <p class="small">MPG / MPEG / VOB / M2V / TS / M2TS / MTS → MP4</p>
+        <p class="small">MP4 / MOV / MKV / WEBM / AVI / TS / MPG など → MP4</p>
         <label class="btn btn-primary" id="pickBtn" for="fileInput">Select <small>ファイルを選択</small></label>
         <!-- No accept attribute on purpose: on iPhone / iPad, Safari and
              in-app WebViews grey out .ts files in the Files picker
@@ -74,6 +74,10 @@
           <tr id="rowAudio" class="hidden"><th>音声</th><td><span class="mono" id="infoAudio">—</span> <span id="infoAudioPlan"></span></td></tr>
           <tr id="rowMode" class="hidden"><th>変換方法</th><td><span id="infoMode"></span><details class="more"><summary>詳細</summary><p class="plan-detail" id="infoModeDetail"></p></details></td></tr>
         </table>
+        <div class="conv-mode-switch" id="convModeSwitch" role="group" aria-label="変換・圧縮の切替">
+          <button type="button" id="modeConvertBtn" class="active" aria-pressed="true">変換</button>
+          <button type="button" id="modeCompressBtn" aria-pressed="false">圧縮</button>
+        </div>
         <div class="mode-picker hidden" id="modePicker">
           <label for="qualitySelect">画質モード</label>
           <select class="quality" id="qualitySelect">
@@ -81,6 +85,70 @@
             <option value="lossless">完全無劣化（保管用）</option>
           </select>
           <details class="more"><summary>画質モードについて</summary><p class="plan-detail" id="qualityNote"></p></details>
+        </div>
+        <div class="comp-panel hidden" id="compPanel">
+          <div class="comp-presets" id="compPresets">
+            <button type="button" data-comp-preset="high">高画質</button>
+            <button type="button" data-comp-preset="balance" class="active">バランス</button>
+            <button type="button" data-comp-preset="light">軽量</button>
+            <button type="button" data-comp-preset="lightest">最軽量</button>
+            <button type="button" data-comp-preset="custom">カスタム</button>
+          </div>
+          <div class="comp-grid">
+            <label>解像度
+              <select id="compRes">
+                <option value="orig">元のまま</option>
+                <option value="1080" selected>1080pまで</option>
+                <option value="720">720pまで</option>
+                <option value="480">480pまで</option>
+                <option value="360">360pまで</option>
+              </select>
+            </label>
+            <label>フレームレート
+              <select id="compFps">
+                <option value="0" selected>元のまま</option>
+                <option value="30">30fps</option>
+                <option value="24">24fps</option>
+              </select>
+            </label>
+            <label>音声
+              <select id="compAudio">
+                <option value="orig">元のまま</option>
+                <option value="192">192kbps</option>
+                <option value="128" selected>128kbps</option>
+                <option value="96">96kbps</option>
+                <option value="64">64kbps</option>
+                <option value="none">なし</option>
+              </select>
+            </label>
+            <label>処理速度
+              <select id="compSpeed">
+                <option value="superfast" selected>速い</option>
+                <option value="veryfast">バランス</option>
+                <option value="medium">しっかり圧縮（遅い）</option>
+              </select>
+            </label>
+          </div>
+          <div class="comp-crf">
+            <label for="compCrf">画質 <span id="compCrfVal">CRF 24</span></label>
+            <input type="range" id="compCrf" min="16" max="36" step="1" value="24">
+            <div class="comp-crf-scale"><span>高画質・大きい</span><span>軽量・小さい</span></div>
+          </div>
+          <label class="comp-target-toggle"><input type="checkbox" id="compTargetOn"> 目標容量を指定する（2回処理して正確に合わせます）</label>
+          <div class="comp-target hidden" id="compTargetBox">
+            <div class="comp-target-pcts">
+              <button type="button" data-comp-pct="75">75%</button>
+              <button type="button" data-comp-pct="50" class="active">50%</button>
+              <button type="button" data-comp-pct="25">25%</button>
+              <button type="button" data-comp-pct="10">10%</button>
+            </div>
+            <label class="comp-target-mb">または容量 <input type="number" id="compTargetMB" min="1" step="1" placeholder="MB"> MB</label>
+          </div>
+          <div class="comp-est" id="compEst">
+            <div class="comp-est-row"><span>元ファイル</span><div class="comp-bar"><div class="comp-bar-in" id="compBarIn"></div></div><b id="compEstIn">—</b></div>
+            <div class="comp-est-row"><span>圧縮後（目安）</span><div class="comp-bar"><div class="comp-bar-out" id="compBarOut"></div></div><b id="compEstOut">—</b></div>
+            <p class="comp-est-note" id="compEstNote">—</p>
+          </div>
         </div>
         <div style="margin-top:16px" class="btn-row">
           <button type="button" class="btn-primary" id="probeBtn">Analyze</button>
@@ -114,6 +182,8 @@
           <table class="info" style="margin-bottom:14px">
             <tr><th>出力ファイル</th><td id="outName">—</td></tr>
             <tr><th>サイズ</th><td id="outSize">—</td></tr>
+            <tr id="rowInSize" class="hidden"><th>元サイズ</th><td id="inSize">—</td></tr>
+            <tr id="rowReduction" class="hidden"><th>削減率</th><td id="outReduction">—</td></tr>
             <tr><th>変換方法</th><td id="outMode">—</td></tr>
             <tr><th>検証</th><td id="outVerify">—</td></tr>
             <tr><th>所要時間</th><td id="outTime">—</td></tr>
@@ -186,6 +256,7 @@
             <div class="ed-scrubtime hidden" id="edScrubTime">0:00.0</div>
           </div>
           <p class="preview-error hidden" id="edPreviewError" style="margin-top:12px">この形式はプレビュー再生できません（書き出しは可能です）</p>
+          <p class="ed-proxy-status hidden" id="edProxyStatus"></p>
 
           <div class="ed-transport">
             <button type="button" class="ed-play" id="edPlayBtn" aria-label="再生 / 一時停止">
