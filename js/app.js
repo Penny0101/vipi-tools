@@ -47,7 +47,7 @@
         // App version, shown at the right end of the tab bar so it
         // is always visible on every tab. Bump this one constant on
         // each release; the label renders as "v" + APP_VERSION.
-        var APP_VERSION = '0.1.1';
+        var APP_VERSION = '0.2.0';
 
         var $ = function (id) { return document.getElementById(id); };
         $('appVersion').textContent = 'v' + APP_VERSION;
@@ -3846,6 +3846,9 @@
         var edSat = $('edSat'), edSatVal = $('edSatVal');
         var edTemp = $('edTemp'), edTempVal = $('edTempVal');
         var edSharp = $('edSharp'), edSharpVal = $('edSharpVal');
+        var edExposure = $('edExposure'), edExposureVal = $('edExposureVal');
+        var edClarity = $('edClarity'), edClarityVal = $('edClarityVal');
+        var edHdr = $('edHdr'), edHdrVal = $('edHdrVal');
         var edSpeedRange = $('edSpeed'), edSpeedVal = $('edSpeedVal');
         var edSpeed = 1; // speed of the segment currently under the playhead (preview), 0.1 .. 10
         var edLoopBtn = $('edLoopBtn');
@@ -4060,8 +4063,8 @@
            Split duplicates the parent setting to both children;
            boundary drag moves no settings (they stay attached to
            their side). */
-        function edDefSeg() { return { bright: 0, contrast: 0, sat: 0, temp: 0, sharp: 0, speed: 1 }; }
-        function edCopySeg(s) { s = s || {}; return { bright: s.bright || 0, contrast: s.contrast || 0, sat: s.sat || 0, temp: s.temp || 0, sharp: s.sharp || 0, speed: (s.speed && isFinite(s.speed)) ? s.speed : 1 }; }
+        function edDefSeg() { return { bright: 0, contrast: 0, sat: 0, temp: 0, sharp: 0, clarity: 0, exposure: 0, hdr: 0, speed: 1 }; }
+        function edCopySeg(s) { s = s || {}; return { bright: s.bright || 0, contrast: s.contrast || 0, sat: s.sat || 0, temp: s.temp || 0, sharp: s.sharp || 0, clarity: s.clarity || 0, exposure: s.exposure || 0, hdr: s.hdr || 0, speed: (s.speed && isFinite(s.speed)) ? s.speed : 1 }; }
         function edMakeSeg(start, end, setting) { return { start: start, end: end, setting: edCopySeg(setting || edDefSeg()) }; }
         function edCopySegs(segs) {
           return (segs || []).map(function (g) { return edMakeSeg(g.start, g.end, g.setting); });
@@ -4088,7 +4091,7 @@
           return idx;
         }
         function edPreviewIdx() { return (edDuration && edSegs.length) ? edSegIndexAt(edVideo.currentTime || 0) : edSelIdx(); }
-        function edSegAdjIsDefault(s) { return !s || (s.bright === 0 && s.contrast === 0 && s.sat === 0 && s.temp === 0 && s.sharp === 0); }
+        function edSegAdjIsDefault(s) { return !s || (s.bright === 0 && s.contrast === 0 && s.sat === 0 && s.temp === 0 && s.sharp === 0 && (s.clarity || 0) === 0 && (s.exposure || 0) === 0 && (s.hdr || 0) === 0); }
         function edSegIsModified(s) { return !!s && (!edSegAdjIsDefault(s) || s.speed !== 1); }
         function edAllSegsDefault() {
           edEnsureSegSettings();
@@ -4115,12 +4118,20 @@
           if (edSegAdjIsDefault(s)) {
             edVideo.style.filter = '';
           } else {
-            var m = edBrightnessMap(s.bright);
+            // Gain/contrast come from the shared LUT parameters
+            // (exposure folds into the brightness gain exactly).
+            // HDR has no CSS curve, so its preview is an
+            // approximation: a touch more gain, flattened
+            // contrast, lifted saturation. Clarity is
+            // export-only, like sharpness.
+            var f = adjLUTParams(s.bright, s.contrast, s.exposure, s.hdr);
             var parts = [];
-            if (s.bright !== 0) parts.push('brightness(' + m.previewBrightness.toFixed(3) + ')');
-            var cF = (s.bright !== 0 ? m.previewContrast : 1) * (1 + s.contrast / 100);
+            var gain = f.gain * (1 + f.hdrK * 0.05);
+            if (Math.abs(gain - 1) > 0.001) parts.push('brightness(' + gain.toFixed(3) + ')');
+            var cF = f.contrast * (1 - f.hdrK * 0.18);
             if (Math.abs(cF - 1) > 0.001) parts.push('contrast(' + cF.toFixed(3) + ')');
-            if (s.sat !== 0) parts.push('saturate(' + (1 + s.sat / 100).toFixed(3) + ')');
+            var satF = adjSatFactor(s.sat, s.hdr);
+            if (Math.abs(satF - 1) > 0.001) parts.push('saturate(' + satF.toFixed(3) + ')');
             if (s.temp > 0) parts.push('sepia(' + (s.temp / 100 * 0.45).toFixed(3) + ')');
             else if (s.temp < 0) parts.push('hue-rotate(' + (s.temp * 0.12).toFixed(1) + 'deg) saturate(' + (1 + s.temp / 400).toFixed(3) + ')');
             edVideo.style.filter = parts.join(' ');
@@ -4137,12 +4148,18 @@
           edSat.value = String(s.sat);
           edTemp.value = String(s.temp);
           edSharp.value = String(s.sharp);
+          edExposure.value = String(s.exposure || 0);
+          edClarity.value = String(s.clarity || 0);
+          edHdr.value = String(s.hdr || 0);
           edSpeedRange.value = edSliderFromSpeed(s.speed);
           edBrightVal.textContent = (s.bright > 0 ? '+' : '') + s.bright;
           edContrastVal.textContent = (s.contrast > 0 ? '+' : '') + s.contrast;
           edSatVal.textContent = (s.sat > 0 ? '+' : '') + s.sat;
           edTempVal.textContent = (s.temp > 0 ? '+' : '') + s.temp;
           edSharpVal.textContent = String(s.sharp);
+          edExposureVal.textContent = ((s.exposure || 0) > 0 ? '+' : '') + (s.exposure || 0);
+          edClarityVal.textContent = ((s.clarity || 0) > 0 ? '+' : '') + (s.clarity || 0);
+          edHdrVal.textContent = String(s.hdr || 0);
           edSpeedVal.textContent = s.speed.toFixed(2) + 'x';
           var chips = $('edSpeedChips').querySelectorAll('[data-speed]');
           for (var i = 0; i < chips.length; i++) {
@@ -4217,14 +4234,50 @@
           cF = Math.abs(cF - 1) > 0.001 ? Number(cF.toFixed(3)) : 1;
           return { brightness: pb, contrast: cF };
         }
-        function brightContrastLUT(bright, contrast) {
+        // Adjustment LUT parameters (ONE shared definition):
+        // exposure is a photographic gain 2^(EV), EV =
+        // exposure/50 (-2..+2 stops), folded into the CSS
+        // brightness multiplier so the video preview shows it
+        // exactly; HDR (0..100) adds a tone curve that lifts
+        // shadows and rolls off highlights (dynamic-range
+        // compression toward the midtones, endpoints fixed,
+        // monotonic) plus local contrast and saturation
+        // handled by the callers. The combined gain is rounded
+        // to the 3 decimals the CSS string carries, keeping
+        // LUT == preview bit for bit on the gain/contrast part.
+        function adjLUTParams(bright, contrast, exposure, hdr) {
           var f = brightContrastFactors(bright, contrast);
+          var gain = Number((f.brightness * Math.pow(2, (exposure || 0) / 50)).toFixed(3));
+          return { gain: gain, contrast: f.contrast, hdrK: Math.max(0, Math.min(100, hdr || 0)) / 100 };
+        }
+        function hdrToneCurve(t, k) {
+          // t in 0..1. Lifts shadows, compresses highlights,
+          // fixes 0, 0.5 and 1; derivative stays positive.
+          return t + k * 0.6 * Math.sin(Math.PI * t) * (0.5 - t);
+        }
+        function brightContrastLUT(bright, contrast, exposure, hdr) {
+          var f = adjLUTParams(bright, contrast, exposure, hdr);
           var lut = new Uint8ClampedArray(256);
           for (var i = 0; i < 256; i++) {
+            var v = ((i / 255) * f.gain - 0.5) * f.contrast + 0.5;
+            if (f.hdrK > 0) v = hdrToneCurve(Math.max(0, Math.min(1, v)), f.hdrK);
             // Uint8ClampedArray assignment clamps and rounds.
-            lut[i] = (((i / 255) * f.brightness - 0.5) * f.contrast + 0.5) * 255;
+            lut[i] = v * 255;
           }
           return lut;
+        }
+        // Saturation factor shared by preview, image bake and
+        // export: the saturation slider times the HDR look's
+        // saturation lift.
+        function adjSatFactor(sat, hdr) {
+          return (1 + (sat || 0) / 100) * (1 + Math.max(0, Math.min(100, hdr || 0)) / 100 * 0.15);
+        }
+        // Local-contrast (clarity) amount shared by the image
+        // pixel routine and the video export's large-radius
+        // unsharp: the clarity slider plus the HDR look's
+        // local contrast.
+        function adjClarityAmount(clarity, hdr) {
+          return (clarity || 0) / 100 * 1.2 + Math.max(0, Math.min(100, hdr || 0)) / 100 * 0.9;
         }
         /* ---- 調整 (adjust): brightness / contrast / saturation /
            temperature / sharpness. Preview composes ONE CSS filter
@@ -4236,10 +4289,10 @@
         function edAdjValues() {
           // Adjustment of the SELECTED segment (panels edit only it).
           var s = edSegSetting(edSelIdx());
-          return { bright: s.bright, contrast: s.contrast, sat: s.sat, temp: s.temp, sharp: s.sharp };
+          return { bright: s.bright, contrast: s.contrast, sat: s.sat, temp: s.temp, sharp: s.sharp, clarity: s.clarity || 0, exposure: s.exposure || 0, hdr: s.hdr || 0 };
         }
         function edAdjIsDefault(a) {
-          return a.bright === 0 && a.contrast === 0 && a.sat === 0 && a.temp === 0 && a.sharp === 0;
+          return a.bright === 0 && a.contrast === 0 && a.sat === 0 && a.temp === 0 && a.sharp === 0 && (a.clarity || 0) === 0 && (a.exposure || 0) === 0 && (a.hdr || 0) === 0;
         }
         function edApplyBrightness() {
           // Sliders are the view of the selected segment: write
@@ -4251,21 +4304,27 @@
           s.sat = parseInt(edSat.value, 10) || 0;
           s.temp = parseInt(edTemp.value, 10) || 0;
           s.sharp = parseInt(edSharp.value, 10) || 0;
+          s.exposure = parseInt(edExposure.value, 10) || 0;
+          s.clarity = parseInt(edClarity.value, 10) || 0;
+          s.hdr = parseInt(edHdr.value, 10) || 0;
           edBrightVal.textContent = (s.bright > 0 ? '+' : '') + s.bright;
           edContrastVal.textContent = (s.contrast > 0 ? '+' : '') + s.contrast;
           edSatVal.textContent = (s.sat > 0 ? '+' : '') + s.sat;
           edTempVal.textContent = (s.temp > 0 ? '+' : '') + s.temp;
           edSharpVal.textContent = String(s.sharp);
+          edExposureVal.textContent = (s.exposure > 0 ? '+' : '') + s.exposure;
+          edClarityVal.textContent = (s.clarity > 0 ? '+' : '') + s.clarity;
+          edHdrVal.textContent = String(s.hdr);
           edRenderSplitUI();
           edApplyPreview();
         }
-        [edBright, edContrast, edSat, edTemp, edSharp].forEach(function (el) {
+        [edBright, edContrast, edSat, edTemp, edSharp, edExposure, edClarity, edHdr].forEach(function (el) {
           el.addEventListener('input', edApplyBrightness);
         });
         $('edAdjustReset').addEventListener('click', function () {
           if (edAdjIsDefault(edAdjValues())) return;
           edHistPush();
-          edBright.value = '0'; edContrast.value = '0'; edSat.value = '0'; edTemp.value = '0'; edSharp.value = '0';
+          edBright.value = '0'; edContrast.value = '0'; edSat.value = '0'; edTemp.value = '0'; edSharp.value = '0'; edExposure.value = '0'; edClarity.value = '0'; edHdr.value = '0';
           edApplyBrightness();
         });
 
@@ -4642,6 +4701,7 @@
             bright: edBright.value,
             contrast: edContrast.value, sat: edSat.value,
             temp: edTemp.value, sharp: edSharp.value,
+            exposure: edExposure.value, clarity: edClarity.value, hdr: edHdr.value,
             speed: edSpeedRange.value
           };
         }
@@ -4687,7 +4747,7 @@
         });
         // Sliders: capture the pre-drag snapshot on pointerdown and
         // commit it to history when the drag ends ('change').
-        [edBright, edContrast, edSat, edTemp, edSharp, edSpeedRange].forEach(function (el) {
+        [edBright, edContrast, edSat, edTemp, edSharp, edExposure, edClarity, edHdr, edSpeedRange].forEach(function (el) {
           el.addEventListener('pointerdown', function () { edPendingSnap = edSnapshot(); });
           el.addEventListener('change', function () {
             if (edPendingSnap) { var p = edPendingSnap; edPendingSnap = null; edHistPush(p); }
@@ -5289,7 +5349,7 @@
           edCurTime.textContent = '0:00.0';
           edTotTime.textContent = '0:00.0';
           edBright.value = '0';
-          edContrast.value = '0'; edSat.value = '0'; edTemp.value = '0'; edSharp.value = '0';
+          edContrast.value = '0'; edSat.value = '0'; edTemp.value = '0'; edSharp.value = '0'; edExposure.value = '0'; edClarity.value = '0'; edHdr.value = '0';
           edSpeedRange.value = '0';
           edApplyBrightness();
           edApplySpeed();
@@ -5468,9 +5528,8 @@
         // accurate_rnd+full_chroma_int converts exactly
         // (verified against the pinned Wasm core).
         function edAdjUsesLUT(s) {
-          if (s.bright === 0 && s.contrast === 0) return false;
-          var f = brightContrastFactors(s.bright, s.contrast);
-          return f.brightness !== 1 || f.contrast !== 1;
+          var f = adjLUTParams(s.bright, s.contrast, s.exposure, s.hdr);
+          return f.gain !== 1 || f.contrast !== 1 || f.hdrK > 0;
         }
         // Output color tag for a segment that went through the
         // RGB round-trip. This must run AFTER colortemperature
@@ -5487,9 +5546,14 @@
           var parts = [];
           if (edAdjUsesLUT(s)) {
             var col = color || edAdjColor(null);
-            var f = brightContrastFactors(s.bright, s.contrast);
-            var expr = 'clip(((val/255*' + f.brightness.toFixed(3) +
-              '-0.5)*' + f.contrast.toFixed(3) + '+0.5)*255+0.5,0,255)';
+            var f = adjLUTParams(s.bright, s.contrast, s.exposure, s.hdr);
+            // The LUT formula itself (see brightContrastLUT):
+            // gain -> contrast -> optional HDR tone curve.
+            var base = 'clip(((val/255*' + f.gain.toFixed(3) +
+              '-0.5)*' + f.contrast.toFixed(3) + '+0.5),0,1)';
+            var expr = f.hdrK > 0
+              ? 'clip((' + base + '+' + f.hdrK.toFixed(3) + '*0.6*sin(PI*' + base + ')*(0.5-' + base + '))*255+0.5,0,255)'
+              : 'clip((' + base + ')*255+0.5,0,255)';
             parts.push('scale=in_range=' + col.range + ':out_range=pc' +
               ':in_color_matrix=' + col.scaleMatrix +
               ':out_color_matrix=' + col.scaleMatrix +
@@ -5502,11 +5566,22 @@
               ':flags=accurate_rnd+full_chroma_int');
             parts.push('format=yuv420p');
           }
-          if (s.sat !== 0) parts.push('eq=saturation=' + (1 + s.sat / 100).toFixed(3));
+          var satF = adjSatFactor(s.sat, s.hdr);
+          if (Math.abs(satF - 1) > 0.0005) parts.push('eq=saturation=' + satF.toFixed(3));
           return parts;
         }
         function edTempStrFor(s) { return s.temp !== 0 ? 'colortemperature=temperature=' + Math.round(6500 - s.temp * 27) + ':mix=1:pl=1' : null; }
         function edSharpStrFor(s) { return s.sharp > 0 ? 'unsharp=5:5:' + (s.sharp / 100 * 1.5).toFixed(3) + ':5:5:0' : null; }
+        // Clarity (+ HDR local contrast): large-radius unsharp.
+        // FFmpeg's unsharp has no midtone weighting, so this is
+        // the video-side counterpart of the image routine's
+        // midtone-weighted local contrast.
+        function edClarityStrFor(s) {
+          var amt = adjClarityAmount(s.clarity, s.hdr);
+          // 13x13 is the largest square unsharp kernel
+          // FFmpeg accepts ((lx/2+ly/2)*2 <= 25).
+          return Math.abs(amt) > 0.001 ? 'unsharp=13:13:' + Math.max(-1.5, Math.min(2.5, amt)).toFixed(3) + ':13:13:0' : null;
+        }
         function edCanCopyFast() {
           if (!edFile || !edDuration || !edSettingsIsDefault()) return false;
           if (!edAllSegsDefault()) return false;
@@ -5718,6 +5793,7 @@
               entries.forEach(function (e, i) {
                 var vChain = edAdjFiltersFor(e.setting, adjColor);
                 var tpS = edTempStrFor(e.setting); if (tpS) vChain.push(tpS);
+                var clS = edClarityStrFor(e.setting); if (clS) vChain.push(clS);
                 var shS = edSharpStrFor(e.setting); if (shS) vChain.push(shS);
                 if (scF2) vChain.push(scF2);
                 // After colortemperature (it drops color
@@ -5849,7 +5925,7 @@
           edVideo.style.filter = '';
           edClearStrip();
           edBright.value = '0';
-          edContrast.value = '0'; edSat.value = '0'; edTemp.value = '0'; edSharp.value = '0';
+          edContrast.value = '0'; edSat.value = '0'; edTemp.value = '0'; edSharp.value = '0'; edExposure.value = '0'; edClarity.value = '0'; edHdr.value = '0';
           edSpeedRange.value = '0';
           edApplyBrightness();
           edApplySpeed();
@@ -5921,6 +5997,8 @@
         var imAdjTemp = $('imAdjTemp'), imAdjSharp = $('imAdjSharp');
         var imAdjBrightVal = $('imAdjBrightVal'), imAdjContrastVal = $('imAdjContrastVal'), imAdjSatVal = $('imAdjSatVal');
         var imAdjTempVal = $('imAdjTempVal'), imAdjSharpVal = $('imAdjSharpVal');
+        var imAdjExposure = $('imAdjExposure'), imAdjClarity = $('imAdjClarity'), imAdjHdr = $('imAdjHdr');
+        var imAdjExposureVal = $('imAdjExposureVal'), imAdjClarityVal = $('imAdjClarityVal'), imAdjHdrVal = $('imAdjHdrVal');
         var imAdjApplyBtn = $('imAdjApply');
         var imAdjCanvas = $('imAdjCanvas');
         // Adjust preview: a downscaled copy of imCanvas (long edge
@@ -6773,11 +6851,14 @@
             contrast: parseInt(imAdjContrast.value, 10) || 0,
             sat: parseInt(imAdjSat.value, 10) || 0,
             temp: parseInt(imAdjTemp.value, 10) || 0,
-            sharp: parseInt(imAdjSharp.value, 10) || 0
+            sharp: parseInt(imAdjSharp.value, 10) || 0,
+            clarity: parseInt(imAdjClarity.value, 10) || 0,
+            exposure: parseInt(imAdjExposure.value, 10) || 0,
+            hdr: parseInt(imAdjHdr.value, 10) || 0
           };
         }
         function imAdjIsDefault(a) {
-          return a.bright === 0 && a.contrast === 0 && a.sat === 0 && a.temp === 0 && a.sharp === 0;
+          return a.bright === 0 && a.contrast === 0 && a.sat === 0 && a.temp === 0 && a.sharp === 0 && (a.clarity || 0) === 0 && (a.exposure || 0) === 0 && (a.hdr || 0) === 0;
         }
         // Kelvin -> RGB (Tanner Helland approximation), used as
         // per-channel gains relative to 6500K — the same target
@@ -6801,9 +6882,9 @@
           // Brightness+contrast as the shared per-channel LUT:
           // the video preview's CSS brightness() -> contrast()
           // composition exactly (see brightContrastLUT).
-          var lut = brightContrastLUT(a.bright, a.contrast);
+          var lut = brightContrastLUT(a.bright, a.contrast, a.exposure, a.hdr);
           var ch, px;
-          var satF = 1 + a.sat / 100;
+          var satF = adjSatFactor(a.sat, a.hdr);
           var gains = [1, 1, 1];
           if (a.temp !== 0) {
             var target = imKelvinRGB(6500 - a.temp * 27);
@@ -6814,7 +6895,7 @@
           }
           for (px = 0; px < d.length; px += 4) {
             var r = lut[d[px]], g = lut[d[px + 1]], b = lut[d[px + 2]];
-            if (a.sat !== 0) {
+            if (Math.abs(satF - 1) > 0.0005) {
               var luma = 0.299 * r + 0.587 * g + 0.114 * b;
               r = luma + (r - luma) * satF;
               g = luma + (g - luma) * satF;
@@ -6822,62 +6903,70 @@
             }
             d[px] = r * gains[0]; d[px + 1] = g * gains[1]; d[px + 2] = b * gains[2];
           }
-          if (a.sharp > 0) {
-            // Unsharp mask, amount = sharp/100 * 1.5 like the
-            // video export's unsharp=5:5:amount. Blur is a
-            // separable 5-tap box blur (radius 2, edge-clamped),
-            // computed with sliding-window sums over a 5-row
-            // ring buffer of horizontally-blurred rows — no
-            // full-frame copy, so a 12MP photo needs kilobytes
-            // here instead of ~293MB of Float32Array, and the
-            // preview-size pass stays fast enough for slider
-            // drags. Each row is blurred ahead of the output
-            // row, while its pixels are still original, and the
-            // sliding sums are exact integers, so the result is
-            // byte-identical to the direct 5-tap formulation.
-            var amount = a.sharp / 100 * 1.5;
+          // Local contrast (clarity/HDR) and sharpness share
+          // one separable box-blur unsharp core: a sliding-
+          // window blur computed with a (2r+1)-row ring buffer
+          // of horizontally-blurred rows — no full-frame copy,
+          // so a 12MP photo needs kilobytes here instead of a
+          // ~293MB Float32Array, and the preview-size pass
+          // stays fast enough for slider drags. Sliding sums
+          // are exact integers, so the radius-2 sharpness pass
+          // is byte-identical to the previous 5-tap code.
+          // Clarity uses a large radius (scaled to the image,
+          // so preview and bake match visually) with midtone
+          // weighting; sharpness keeps radius 2, unweighted,
+          // amount = sharp/100 * 1.5 like the video export's
+          // unsharp=5:5:amount.
+          var clarityAmt = adjClarityAmount(a.clarity, a.hdr);
+          var passes = [];
+          if (Math.abs(clarityAmt) > 0.001) {
+            passes.push({ radius: Math.max(2, Math.min(48, Math.round(Math.min(W, H) / 40))), amount: clarityAmt, midtone: true });
+          }
+          if (a.sharp > 0) passes.push({ radius: 2, amount: a.sharp / 100 * 1.5, midtone: false });
+          passes.forEach(function (pass) {
+            var R = pass.radius, WIN = 2 * R + 1;
             var ring = [];
-            for (var ri = 0; ri < 5; ri++) ring.push(new Float32Array(W * 3));
+            for (var ri = 0; ri < WIN; ri++) ring.push(new Float32Array(W * 3));
             var colSum = new Float64Array(W * 3);
             var nextRow = 0;
             var blurRow = function (r) {
-              var out = ring[r % 5];
+              var out = ring[r % WIN];
               var base = r * W * 4;
               var s0 = 0, s1 = 0, s2 = 0, k, xx, o, x;
-              for (k = -2; k <= 2; k++) {
+              for (k = -R; k <= R; k++) {
                 xx = k < 0 ? 0 : (k >= W ? W - 1 : k);
                 o = base + xx * 4;
                 s0 += d[o]; s1 += d[o + 1]; s2 += d[o + 2];
               }
-              out[0] = s0 / 5; out[1] = s1 / 5; out[2] = s2 / 5;
+              out[0] = s0 / WIN; out[1] = s1 / WIN; out[2] = s2 / WIN;
               for (x = 1; x < W; x++) {
-                var xo = x - 3; if (xo < 0) xo = 0;
-                var xi = x + 2; if (xi >= W) xi = W - 1;
+                var xo = x - R - 1; if (xo < 0) xo = 0;
+                var xi = x + R; if (xi >= W) xi = W - 1;
                 var oo = base + xo * 4, oi = base + xi * 4;
                 s0 += d[oi] - d[oo];
                 s1 += d[oi + 1] - d[oo + 1];
                 s2 += d[oi + 2] - d[oo + 2];
                 var pp = x * 3;
-                out[pp] = s0 / 5; out[pp + 1] = s1 / 5; out[pp + 2] = s2 / 5;
+                out[pp] = s0 / WIN; out[pp + 1] = s1 / WIN; out[pp + 2] = s2 / WIN;
               }
             };
             var clampY = function (yy) { return yy < 0 ? 0 : (yy >= H ? H - 1 : yy); };
             var y, x2, i2;
-            var lastInit = Math.min(H - 1, 2);
+            var lastInit = Math.min(H - 1, R);
             while (nextRow <= lastInit) { blurRow(nextRow); nextRow++; }
-            for (var kk = -2; kk <= 2; kk++) {
-              var primeRow = ring[clampY(kk) % 5];
+            for (var kk = -R; kk <= R; kk++) {
+              var primeRow = ring[clampY(kk) % WIN];
               for (i2 = 0; i2 < W * 3; i2++) colSum[i2] += primeRow[i2];
             }
             for (y = 0; y < H; y++) {
               if (y > 0) {
-                var leaveRow = clampY(y - 3), enterRow = clampY(y + 2);
+                var leaveRow = clampY(y - R - 1), enterRow = clampY(y + R);
                 // Subtract the leaving row before blurRow() may
                 // overwrite its ring slot with the entering row.
-                var leave = ring[leaveRow % 5];
+                var leave = ring[leaveRow % WIN];
                 for (i2 = 0; i2 < W * 3; i2++) colSum[i2] -= leave[i2];
                 while (nextRow <= enterRow) { blurRow(nextRow); nextRow++; }
-                var enter = ring[enterRow % 5];
+                var enter = ring[enterRow % WIN];
                 for (i2 = 0; i2 < W * 3; i2++) colSum[i2] += enter[i2];
               }
               var base2 = y * W * 4;
@@ -6885,12 +6974,17 @@
                 var idx = base2 + x2 * 4;
                 if (d[idx + 3] === 0) continue;
                 var pp2 = x2 * 3;
-                d[idx]     = d[idx]     + amount * (d[idx]     - colSum[pp2] / 5);
-                d[idx + 1] = d[idx + 1] + amount * (d[idx + 1] - colSum[pp2 + 1] / 5);
-                d[idx + 2] = d[idx + 2] + amount * (d[idx + 2] - colSum[pp2 + 2] / 5);
+                var amt = pass.amount;
+                if (pass.midtone) {
+                  var L = (0.299 * d[idx] + 0.587 * d[idx + 1] + 0.114 * d[idx + 2]) / 255;
+                  amt *= 1 - Math.abs(2 * L - 1);
+                }
+                d[idx]     = d[idx]     + amt * (d[idx]     - colSum[pp2] / WIN);
+                d[idx + 1] = d[idx + 1] + amt * (d[idx + 1] - colSum[pp2 + 1] / WIN);
+                d[idx + 2] = d[idx + 2] + amt * (d[idx + 2] - colSum[pp2 + 2] / WIN);
               }
             }
-          }
+          });
           return img;
         }
         function imAdjHidePreview() {
@@ -6936,6 +7030,9 @@
           imAdjSatVal.textContent = (a.sat > 0 ? '+' : '') + a.sat;
           imAdjTempVal.textContent = (a.temp > 0 ? '+' : '') + a.temp;
           imAdjSharpVal.textContent = String(a.sharp);
+          imAdjExposureVal.textContent = (a.exposure > 0 ? '+' : '') + a.exposure;
+          imAdjClarityVal.textContent = (a.clarity > 0 ? '+' : '') + a.clarity;
+          imAdjHdrVal.textContent = String(a.hdr);
           imAdjApplyBtn.disabled = !imFile || imAdjIsDefault(a);
           if (imTool !== 'adjust' || !imFile || imAdjIsDefault(a)) { imAdjHidePreview(); return; }
           // Until the first preview frame lands, keep the main
@@ -6953,9 +7050,10 @@
         function imAdjResetSliders() {
           imAdjBright.value = '0'; imAdjContrast.value = '0'; imAdjSat.value = '0';
           imAdjTemp.value = '0'; imAdjSharp.value = '0';
+          imAdjExposure.value = '0'; imAdjClarity.value = '0'; imAdjHdr.value = '0';
           imAdjPreview();
         }
-        [imAdjBright, imAdjContrast, imAdjSat, imAdjTemp, imAdjSharp].forEach(function (el) {
+        [imAdjBright, imAdjContrast, imAdjSat, imAdjTemp, imAdjSharp, imAdjExposure, imAdjClarity, imAdjHdr].forEach(function (el) {
           el.addEventListener('input', imAdjPreview);
         });
         $('imAdjReset').addEventListener('click', function () {
