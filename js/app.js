@@ -47,7 +47,7 @@
         // App version, shown at the right end of the tab bar so it
         // is always visible on every tab. Bump this one constant on
         // each release; the label renders as "v" + APP_VERSION.
-        var APP_VERSION = '0.2.0';
+        var APP_VERSION = '0.2.1';
 
         var $ = function (id) { return document.getElementById(id); };
         $('appVersion').textContent = 'v' + APP_VERSION;
@@ -4128,9 +4128,14 @@
             var parts = [];
             var gain = f.gain * (1 + f.hdrK * 0.05);
             if (Math.abs(gain - 1) > 0.001) parts.push('brightness(' + gain.toFixed(3) + ')');
-            var cF = f.contrast * (1 - f.hdrK * 0.18);
+            // CSS contrast()/saturate() reject negative
+            // factors (an invalid declaration would drop the
+            // whole filter), so the preview clamps at 0 —
+            // flat grey / monochrome — while the LUT and the
+            // export invert beyond -100 as the slider asks.
+            var cF = Math.max(0, f.contrast * (1 - f.hdrK * 0.18));
             if (Math.abs(cF - 1) > 0.001) parts.push('contrast(' + cF.toFixed(3) + ')');
-            var satF = adjSatFactor(s.sat, s.hdr);
+            var satF = Math.max(0, adjSatFactor(s.sat, s.hdr));
             if (Math.abs(satF - 1) > 0.001) parts.push('saturate(' + satF.toFixed(3) + ')');
             if (s.temp > 0) parts.push('sepia(' + (s.temp / 100 * 0.45).toFixed(3) + ')');
             else if (s.temp < 0) parts.push('hue-rotate(' + (s.temp * 0.12).toFixed(1) + 'deg) saturate(' + (1 + s.temp / 400).toFixed(3) + ')');
@@ -4156,10 +4161,10 @@
           edContrastVal.textContent = (s.contrast > 0 ? '+' : '') + s.contrast;
           edSatVal.textContent = (s.sat > 0 ? '+' : '') + s.sat;
           edTempVal.textContent = (s.temp > 0 ? '+' : '') + s.temp;
-          edSharpVal.textContent = String(s.sharp);
+          edSharpVal.textContent = (s.sharp > 0 ? '+' : '') + s.sharp;
           edExposureVal.textContent = ((s.exposure || 0) > 0 ? '+' : '') + (s.exposure || 0);
           edClarityVal.textContent = ((s.clarity || 0) > 0 ? '+' : '') + (s.clarity || 0);
-          edHdrVal.textContent = String(s.hdr || 0);
+          edHdrVal.textContent = ((s.hdr || 0) > 0 ? '+' : '') + (s.hdr || 0);
           edSpeedVal.textContent = s.speed.toFixed(2) + 'x';
           var chips = $('edSpeedChips').querySelectorAll('[data-speed]');
           for (var i = 0; i < chips.length; i++) {
@@ -4188,9 +4193,20 @@
         function edBrightnessMap(v) {
           if (v <= 100) {
             var t = v / 100;
+            if (t >= -1) {
+              return {
+                previewBrightness: t >= 0 ? 1 + 0.55 * t : 1 + 0.50 * t,
+                previewContrast: t >= 0 ? 1 - 0.20 * t : 1 - 0.10 * t
+              };
+            }
+            // -100..-200: the linear pair would reach a zero
+            // gain at -200, so ease instead — the gain halves
+            // again (0.5 -> 0.25) and contrast eases to 1.20,
+            // continuous with the -100 point (0.5 / 1.10).
+            var u = (-v - 100) / 100;
             return {
-              previewBrightness: t >= 0 ? 1 + 0.55 * t : 1 + 0.50 * t,
-              previewContrast: t >= 0 ? 1 - 0.20 * t : 1 - 0.10 * t
+              previewBrightness: 0.5 * Math.pow(0.5, u),
+              previewContrast: 1.10 + 0.10 * u
             };
           }
           var u = (v - 100) / 400;              // 0..1 across +100..+500
@@ -4245,10 +4261,24 @@
         // handled by the callers. The combined gain is rounded
         // to the 3 decimals the CSS string carries, keeping
         // LUT == preview bit for bit on the gain/contrast part.
+        // HDR slider (-200..200) -> tone-curve strength. The
+        // sine curve stays monotonic only while its strength
+        // k keeps the derivative positive: k <= ~1.6 on the
+        // positive side (midtones) and k >= ~-1.0 on the
+        // negative side (shadows), so beyond +-100 the
+        // strength saturates toward those limits instead of
+        // inverting bands. Within +-100, k = hdr/100 exactly
+        // as before. Negative HDR is the inverse look:
+        // crushed shadows, expanded highlights.
+        function hdrCurveK(hdr) {
+          hdr = Math.max(-200, Math.min(200, hdr || 0));
+          if (hdr >= 0) return hdr <= 100 ? hdr / 100 : 1 + (hdr - 100) / 100 * 0.55;
+          return hdr >= -100 ? hdr / 100 : -1 + (hdr + 100) / 100 * 0.03;
+        }
         function adjLUTParams(bright, contrast, exposure, hdr) {
           var f = brightContrastFactors(bright, contrast);
           var gain = Number((f.brightness * Math.pow(2, (exposure || 0) / 50)).toFixed(3));
-          return { gain: gain, contrast: f.contrast, hdrK: Math.max(0, Math.min(100, hdr || 0)) / 100 };
+          return { gain: gain, contrast: f.contrast, hdrK: hdrCurveK(hdr) };
         }
         function hdrToneCurve(t, k) {
           // t in 0..1. Lifts shadows, compresses highlights,
@@ -4260,7 +4290,7 @@
           var lut = new Uint8ClampedArray(256);
           for (var i = 0; i < 256; i++) {
             var v = ((i / 255) * f.gain - 0.5) * f.contrast + 0.5;
-            if (f.hdrK > 0) v = hdrToneCurve(Math.max(0, Math.min(1, v)), f.hdrK);
+            if (f.hdrK !== 0) v = hdrToneCurve(Math.max(0, Math.min(1, v)), f.hdrK);
             // Uint8ClampedArray assignment clamps and rounds.
             lut[i] = v * 255;
           }
@@ -4270,14 +4300,25 @@
         // export: the saturation slider times the HDR look's
         // saturation lift.
         function adjSatFactor(sat, hdr) {
-          return (1 + (sat || 0) / 100) * (1 + Math.max(0, Math.min(100, hdr || 0)) / 100 * 0.15);
+          var f = (1 + (sat || 0) / 100) * (1 + Math.max(-200, Math.min(200, hdr || 0)) / 100 * 0.15);
+          // FFmpeg eq saturation accepts -3..3; clamp here so
+          // preview, image bake and export agree at extremes.
+          return Math.max(-3, Math.min(3, f));
         }
         // Local-contrast (clarity) amount shared by the image
         // pixel routine and the video export's large-radius
         // unsharp: the clarity slider plus the HDR look's
         // local contrast.
         function adjClarityAmount(clarity, hdr) {
-          return (clarity || 0) / 100 * 1.2 + Math.max(0, Math.min(100, hdr || 0)) / 100 * 0.9;
+          var amt = (clarity || 0) / 100 * 1.2 + Math.max(-200, Math.min(200, hdr || 0)) / 100 * 0.9;
+          // Clamped to what FFmpeg's unsharp accepts, so the
+          // image routine and the video export agree.
+          return Math.max(-1.9, Math.min(2.4, amt));
+        }
+        // Sharpness amount (negative = blur), clamped to
+        // FFmpeg unsharp's luma range for the same reason.
+        function adjSharpAmount(sharp) {
+          return Math.max(-1.9, Math.min(3, (sharp || 0) / 100 * 1.5));
         }
         /* ---- 調整 (adjust): brightness / contrast / saturation /
            temperature / sharpness. Preview composes ONE CSS filter
@@ -4311,10 +4352,10 @@
           edContrastVal.textContent = (s.contrast > 0 ? '+' : '') + s.contrast;
           edSatVal.textContent = (s.sat > 0 ? '+' : '') + s.sat;
           edTempVal.textContent = (s.temp > 0 ? '+' : '') + s.temp;
-          edSharpVal.textContent = String(s.sharp);
+          edSharpVal.textContent = (s.sharp > 0 ? '+' : '') + s.sharp;
           edExposureVal.textContent = (s.exposure > 0 ? '+' : '') + s.exposure;
           edClarityVal.textContent = (s.clarity > 0 ? '+' : '') + s.clarity;
-          edHdrVal.textContent = String(s.hdr);
+          edHdrVal.textContent = (s.hdr > 0 ? '+' : '') + s.hdr;
           edRenderSplitUI();
           edApplyPreview();
         }
@@ -5529,7 +5570,7 @@
         // (verified against the pinned Wasm core).
         function edAdjUsesLUT(s) {
           var f = adjLUTParams(s.bright, s.contrast, s.exposure, s.hdr);
-          return f.gain !== 1 || f.contrast !== 1 || f.hdrK > 0;
+          return f.gain !== 1 || f.contrast !== 1 || f.hdrK !== 0;
         }
         // Output color tag for a segment that went through the
         // RGB round-trip. This must run AFTER colortemperature
@@ -5551,8 +5592,8 @@
             // gain -> contrast -> optional HDR tone curve.
             var base = 'clip(((val/255*' + f.gain.toFixed(3) +
               '-0.5)*' + f.contrast.toFixed(3) + '+0.5),0,1)';
-            var expr = f.hdrK > 0
-              ? 'clip((' + base + '+' + f.hdrK.toFixed(3) + '*0.6*sin(PI*' + base + ')*(0.5-' + base + '))*255+0.5,0,255)'
+            var expr = f.hdrK !== 0
+              ? 'clip((' + base + (f.hdrK < 0 ? '-' : '+') + Math.abs(f.hdrK).toFixed(3) + '*0.6*sin(PI*' + base + ')*(0.5-' + base + '))*255+0.5,0,255)'
               : 'clip((' + base + ')*255+0.5,0,255)';
             parts.push('scale=in_range=' + col.range + ':out_range=pc' +
               ':in_color_matrix=' + col.scaleMatrix +
@@ -5571,7 +5612,7 @@
           return parts;
         }
         function edTempStrFor(s) { return s.temp !== 0 ? 'colortemperature=temperature=' + Math.round(6500 - s.temp * 27) + ':mix=1:pl=1' : null; }
-        function edSharpStrFor(s) { return s.sharp > 0 ? 'unsharp=5:5:' + (s.sharp / 100 * 1.5).toFixed(3) + ':5:5:0' : null; }
+        function edSharpStrFor(s) { return s.sharp !== 0 ? 'unsharp=5:5:' + adjSharpAmount(s.sharp).toFixed(3) + ':5:5:0' : null; }
         // Clarity (+ HDR local contrast): large-radius unsharp.
         // FFmpeg's unsharp has no midtone weighting, so this is
         // the video-side counterpart of the image routine's
@@ -5580,7 +5621,7 @@
           var amt = adjClarityAmount(s.clarity, s.hdr);
           // 13x13 is the largest square unsharp kernel
           // FFmpeg accepts ((lx/2+ly/2)*2 <= 25).
-          return Math.abs(amt) > 0.001 ? 'unsharp=13:13:' + Math.max(-1.5, Math.min(2.5, amt)).toFixed(3) + ':13:13:0' : null;
+          return Math.abs(amt) > 0.001 ? 'unsharp=13:13:' + amt.toFixed(3) + ':13:13:0' : null;
         }
         function edCanCopyFast() {
           if (!edFile || !edDuration || !edSettingsIsDefault()) return false;
@@ -6922,7 +6963,7 @@
           if (Math.abs(clarityAmt) > 0.001) {
             passes.push({ radius: Math.max(2, Math.min(48, Math.round(Math.min(W, H) / 40))), amount: clarityAmt, midtone: true });
           }
-          if (a.sharp > 0) passes.push({ radius: 2, amount: a.sharp / 100 * 1.5, midtone: false });
+          if (a.sharp !== 0) passes.push({ radius: 2, amount: adjSharpAmount(a.sharp), midtone: false });
           passes.forEach(function (pass) {
             var R = pass.radius, WIN = 2 * R + 1;
             var ring = [];
@@ -7029,10 +7070,10 @@
           imAdjContrastVal.textContent = (a.contrast > 0 ? '+' : '') + a.contrast;
           imAdjSatVal.textContent = (a.sat > 0 ? '+' : '') + a.sat;
           imAdjTempVal.textContent = (a.temp > 0 ? '+' : '') + a.temp;
-          imAdjSharpVal.textContent = String(a.sharp);
+          imAdjSharpVal.textContent = (a.sharp > 0 ? '+' : '') + a.sharp;
           imAdjExposureVal.textContent = (a.exposure > 0 ? '+' : '') + a.exposure;
           imAdjClarityVal.textContent = (a.clarity > 0 ? '+' : '') + a.clarity;
-          imAdjHdrVal.textContent = String(a.hdr);
+          imAdjHdrVal.textContent = (a.hdr > 0 ? '+' : '') + a.hdr;
           imAdjApplyBtn.disabled = !imFile || imAdjIsDefault(a);
           if (imTool !== 'adjust' || !imFile || imAdjIsDefault(a)) { imAdjHidePreview(); return; }
           // Until the first preview frame lands, keep the main
