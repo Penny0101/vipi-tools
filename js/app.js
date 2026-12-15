@@ -47,7 +47,7 @@
         // App version, shown at the right end of the tab bar so it
         // is always visible on every tab. Bump this one constant on
         // each release; the label renders as "v" + APP_VERSION.
-        var APP_VERSION = '0.3.0';
+        var APP_VERSION = '0.2.2';
 
         var $ = function (id) { return document.getElementById(id); };
         $('appVersion').textContent = 'v' + APP_VERSION;
@@ -4111,13 +4111,111 @@
           var aEl = $('edAdjSegInfo'); if (aEl) aEl.textContent = txt;
           var sEl = $('edSpeedSegInfo'); if (sEl) sEl.textContent = txt;
         }
+        /* ---- プリセット1 video preview ----
+           A CSS filter:url() reference to an SVG feComponentTransfer
+           table does not take effect on <video> in iOS Safari (the
+           whole filter declaration is dropped, so nothing changed
+           at all), so the preset preview draws each frame into an
+           overlay canvas and applies the combined LUT to the pixels
+           directly — the same table the image bake and the video
+           export use. The other adjustment sliders keep their CSS
+           filter, applied to the canvas instead of the video, so
+           the order (preset first, then the sliders) is preserved.
+           The canvas long edge is capped at 960px to keep the
+           per-frame pixel loop light on a phone; export is
+           unaffected. ---- */
+        var edPresetCanvas = $('edPresetCanvas');
+        var edPresetCtx = null;
+        var edPresetRaf = 0;
+        var edPresetDirty = false;
+        var edPresetRetries = 0;
+        var edPresetLastT = -1;
+        var edPresetLut = null;
+        var edPresetLutBright = null;
+        function edPresetDrawFrame() {
+          var vw = edVideo.videoWidth, vh = edVideo.videoHeight;
+          if (!vw || !vh || edVideo.readyState < 2 || !edPresetLut) return false;
+          var scale = Math.min(1, 960 / Math.max(vw, vh));
+          var w = Math.max(2, Math.round(vw * scale));
+          var h = Math.max(2, Math.round(vh * scale));
+          if (edPresetCanvas.width !== w || edPresetCanvas.height !== h) {
+            edPresetCanvas.width = w;
+            edPresetCanvas.height = h;
+          }
+          if (!edPresetCtx) edPresetCtx = edPresetCanvas.getContext('2d', { willReadFrequently: true });
+          edPresetCtx.drawImage(edVideo, 0, 0, w, h);
+          var img = edPresetCtx.getImageData(0, 0, w, h);
+          var d = img.data, lut = edPresetLut;
+          for (var i = 0; i < d.length; i += 4) {
+            d[i] = lut[d[i]];
+            d[i + 1] = lut[d[i + 1]];
+            d[i + 2] = lut[d[i + 2]];
+          }
+          edPresetCtx.putImageData(img, 0, 0);
+          return true;
+        }
+        function edPresetLoop() {
+          edPresetRaf = 0;
+          if (edPresetCanvas.classList.contains('hidden')) return;
+          var t = edVideo.currentTime || 0;
+          if (edPresetDirty || Math.abs(t - edPresetLastT) > 0.001) {
+            if (edPresetDrawFrame()) {
+              edPresetDirty = false;
+              edPresetRetries = 0;
+              edPresetLastT = t;
+            } else if (edPresetDirty && ++edPresetRetries < 180) {
+              // Frame not decodable yet (just loaded / seeking):
+              // keep retrying briefly instead of leaving the
+              // unprocessed video showing.
+              edPresetRaf = requestAnimationFrame(edPresetLoop);
+              return;
+            }
+          }
+          if (!edVideo.paused && !edVideo.ended) {
+            edPresetRaf = requestAnimationFrame(edPresetLoop);
+          }
+        }
+        function edPresetStartPreview(bright) {
+          var b = preset1Bright(bright);
+          if (edPresetLutBright !== b) {
+            edPresetLut = preset1CombinedLUT(b);
+            edPresetLutBright = b;
+          }
+          edPresetCanvas.classList.remove('hidden');
+          edPresetDirty = true;
+          edPresetRetries = 0;
+          if (!edPresetRaf) edPresetRaf = requestAnimationFrame(edPresetLoop);
+        }
+        function edPresetStopPreview() {
+          if (edPresetRaf) cancelAnimationFrame(edPresetRaf);
+          edPresetRaf = 0;
+          edPresetDirty = false;
+          edPresetCanvas.classList.add('hidden');
+          edPresetCanvas.style.filter = '';
+        }
+        // Playback starting (or a seek landing) while the overlay
+        // is up must restart the frame loop / redraw the still.
+        edVideo.addEventListener('play', function () {
+          if (!edPresetCanvas.classList.contains('hidden') && !edPresetRaf) {
+            edPresetDirty = true;
+            edPresetRaf = requestAnimationFrame(edPresetLoop);
+          }
+        });
+        edVideo.addEventListener('seeked', function () {
+          if (!edPresetCanvas.classList.contains('hidden')) {
+            edPresetDirty = true;
+            edPresetRetries = 0;
+            if (!edPresetRaf) edPresetRaf = requestAnimationFrame(edPresetLoop);
+          }
+        });
         function edApplyPreview() {
-          if (!edFile || !edDuration) { edVideo.style.filter = ''; return; }
+          if (!edFile || !edDuration) { edVideo.style.filter = ''; edPresetStopPreview(); return; }
           var idx = edPreviewIdx();
           edPreviewSegIdx = idx;
           var s = edSegSetting(idx);
           if (edSegAdjIsDefault(s)) {
             edVideo.style.filter = '';
+            edPresetStopPreview();
           } else {
             // Gain/contrast come from the shared LUT parameters
             // (exposure folds into the brightness gain exactly).
@@ -4127,11 +4225,6 @@
             // export-only, like sharpness.
             var f = adjLUTParams(s.bright, s.contrast, s.exposure, s.hdr);
             var parts = [];
-            if (s.preset1) {
-              parts.push('url("#vipiPreset1")');
-              var p1b = preset1Bright(s.preset1Bright);
-              if (p1b !== 1) parts.push('brightness(' + p1b.toFixed(1) + ')');
-            }
             var gain = f.gain * (1 + f.hdrK * 0.05);
             if (Math.abs(gain - 1) > 0.001) parts.push('brightness(' + gain.toFixed(3) + ')');
             // CSS contrast()/saturate() reject negative
@@ -4145,7 +4238,17 @@
             if (Math.abs(satF - 1) > 0.001) parts.push('saturate(' + satF.toFixed(3) + ')');
             if (s.temp > 0) parts.push('sepia(' + (s.temp / 100 * 0.45).toFixed(3) + ')');
             else if (s.temp < 0) parts.push('hue-rotate(' + (s.temp * 0.12).toFixed(1) + 'deg) saturate(' + (1 + s.temp / 400).toFixed(3) + ')');
-            edVideo.style.filter = parts.join(' ');
+            if (s.preset1) {
+              // Preset pixels come from the overlay canvas; the
+              // slider filter goes on the canvas (after the
+              // preset), and the video underneath stays plain.
+              edVideo.style.filter = '';
+              edPresetStartPreview(s.preset1Bright);
+              edPresetCanvas.style.filter = parts.join(' ');
+            } else {
+              edPresetStopPreview();
+              edVideo.style.filter = parts.join(' ');
+            }
           }
           edSpeed = s.speed;
           try { edVideo.playbackRate = s.speed; edVideo.defaultPlaybackRate = s.speed; } catch (e) {}
@@ -4343,8 +4446,8 @@
            Consumers: the image routine applies preset1CombinedLUT
            before the shared adjustment LUT; the video export folds
            the same table into its lutrgb expression (preset1Expr);
-           the video preview uses an SVG feComponentTransfer table
-           built from this same LUT plus CSS brightness(). ---- */
+           the video preview draws frames through the same combined
+           table into an overlay canvas (edPresetDrawFrame). ---- */
         var PRESET1_LUT = new Uint8ClampedArray([0,0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,4,4,4,4,4,4,4,4,4,4,4,4,5,5,5,5,5,5,5,5,5,6,6,6,6,6,6,6,6,6,7,7,7,7,7,7,7,8,8,8,8,8,8,9,9,9,9,9,10,10,10,10,10,10,11,11,11,11,12,12,12,12,12,13,13,13,13,14,14,14,15,15,15,15,16,16,16,17,17,17,17,18,18,18,19,19,19,20,20,20,21,21,22,22,22,23,23,24,24,24,25,25,26,26,26,27,27,28,28,29,29,30,30,31,31,32,32,33,33,34,34,35,35,36,36,37,37,38,39,39,40,40,41,42,42,43,43,44,45,45,46,47,47,48,49,49,50,51,52,52,53,54,54,55,56,57,58,58,59,60,61,62,62,63,64,65,67,70,74,79,84,90,96,103,110,118,126,134,143,152,161,170,179,188,197,206,215,224,232,240,248,255]);
         function preset1Bright(x) {
           x = parseFloat(x);
@@ -4376,38 +4479,6 @@
           };
           return joinBalanced(0, terms.length);
         }
-        // SVG table filter for the video preview, generated from
-        // PRESET1_LUT so the preview can never drift from the
-        // bake/export table. sRGB interpolation is essential —
-        // the SVG default (linearRGB) would shift every level.
-        (function () {
-          try {
-            var NS = 'http://www.w3.org/2000/svg';
-            var svg = document.createElementNS(NS, 'svg');
-            svg.setAttribute('width', '0');
-            svg.setAttribute('height', '0');
-            svg.setAttribute('aria-hidden', 'true');
-            svg.style.position = 'absolute';
-            var filter = document.createElementNS(NS, 'filter');
-            filter.setAttribute('id', 'vipiPreset1');
-            filter.setAttribute('color-interpolation-filters', 'sRGB');
-            var transfer = document.createElementNS(NS, 'feComponentTransfer');
-            var table = [];
-            for (var i = 0; i < 256; i++) table.push((PRESET1_LUT[i] / 255).toFixed(6));
-            ['feFuncR', 'feFuncG', 'feFuncB'].forEach(function (tag) {
-              var fn = document.createElementNS(NS, tag);
-              fn.setAttribute('type', 'table');
-              fn.setAttribute('tableValues', table.join(' '));
-              transfer.appendChild(fn);
-            });
-            var fa = document.createElementNS(NS, 'feFuncA');
-            fa.setAttribute('type', 'identity');
-            transfer.appendChild(fa);
-            filter.appendChild(transfer);
-            svg.appendChild(filter);
-            document.body.appendChild(svg);
-          } catch (e) {}
-        })();
         /* ---- 調整 (adjust): brightness / contrast / saturation /
            temperature / sharpness. Preview composes ONE CSS filter
            from the brightness map (unchanged) × contrast × saturate,
