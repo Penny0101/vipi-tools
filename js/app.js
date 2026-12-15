@@ -47,7 +47,7 @@
         // App version, shown at the right end of the tab bar so it
         // is always visible on every tab. Bump this one constant on
         // each release; the label renders as "v" + APP_VERSION.
-        var APP_VERSION = '0.2.1';
+        var APP_VERSION = '0.3.0';
 
         var $ = function (id) { return document.getElementById(id); };
         $('appVersion').textContent = 'v' + APP_VERSION;
@@ -3849,6 +3849,7 @@
         var edExposure = $('edExposure'), edExposureVal = $('edExposureVal');
         var edClarity = $('edClarity'), edClarityVal = $('edClarityVal');
         var edHdr = $('edHdr'), edHdrVal = $('edHdrVal');
+        var edPreset1Btn = $('edPreset1'), edPreset1Bright = $('edPreset1Bright'), edPreset1BrightVal = $('edPreset1BrightVal');
         var edSpeedRange = $('edSpeed'), edSpeedVal = $('edSpeedVal');
         var edSpeed = 1; // speed of the segment currently under the playhead (preview), 0.1 .. 10
         var edLoopBtn = $('edLoopBtn');
@@ -4063,8 +4064,8 @@
            Split duplicates the parent setting to both children;
            boundary drag moves no settings (they stay attached to
            their side). */
-        function edDefSeg() { return { bright: 0, contrast: 0, sat: 0, temp: 0, sharp: 0, clarity: 0, exposure: 0, hdr: 0, speed: 1 }; }
-        function edCopySeg(s) { s = s || {}; return { bright: s.bright || 0, contrast: s.contrast || 0, sat: s.sat || 0, temp: s.temp || 0, sharp: s.sharp || 0, clarity: s.clarity || 0, exposure: s.exposure || 0, hdr: s.hdr || 0, speed: (s.speed && isFinite(s.speed)) ? s.speed : 1 }; }
+        function edDefSeg() { return { bright: 0, contrast: 0, sat: 0, temp: 0, sharp: 0, clarity: 0, exposure: 0, hdr: 0, preset1: false, preset1Bright: 1, speed: 1 }; }
+        function edCopySeg(s) { s = s || {}; return { bright: s.bright || 0, contrast: s.contrast || 0, sat: s.sat || 0, temp: s.temp || 0, sharp: s.sharp || 0, clarity: s.clarity || 0, exposure: s.exposure || 0, hdr: s.hdr || 0, preset1: !!s.preset1, preset1Bright: isFinite(s.preset1Bright) ? Math.max(0, Math.min(10, s.preset1Bright)) : 1, speed: (s.speed && isFinite(s.speed)) ? s.speed : 1 }; }
         function edMakeSeg(start, end, setting) { return { start: start, end: end, setting: edCopySeg(setting || edDefSeg()) }; }
         function edCopySegs(segs) {
           return (segs || []).map(function (g) { return edMakeSeg(g.start, g.end, g.setting); });
@@ -4091,7 +4092,7 @@
           return idx;
         }
         function edPreviewIdx() { return (edDuration && edSegs.length) ? edSegIndexAt(edVideo.currentTime || 0) : edSelIdx(); }
-        function edSegAdjIsDefault(s) { return !s || (s.bright === 0 && s.contrast === 0 && s.sat === 0 && s.temp === 0 && s.sharp === 0 && (s.clarity || 0) === 0 && (s.exposure || 0) === 0 && (s.hdr || 0) === 0); }
+        function edSegAdjIsDefault(s) { return !s || (s.bright === 0 && s.contrast === 0 && s.sat === 0 && s.temp === 0 && s.sharp === 0 && (s.clarity || 0) === 0 && (s.exposure || 0) === 0 && (s.hdr || 0) === 0 && !s.preset1); }
         function edSegIsModified(s) { return !!s && (!edSegAdjIsDefault(s) || s.speed !== 1); }
         function edAllSegsDefault() {
           edEnsureSegSettings();
@@ -4126,6 +4127,11 @@
             // export-only, like sharpness.
             var f = adjLUTParams(s.bright, s.contrast, s.exposure, s.hdr);
             var parts = [];
+            if (s.preset1) {
+              parts.push('url("#vipiPreset1")');
+              var p1b = preset1Bright(s.preset1Bright);
+              if (p1b !== 1) parts.push('brightness(' + p1b.toFixed(1) + ')');
+            }
             var gain = f.gain * (1 + f.hdrK * 0.05);
             if (Math.abs(gain - 1) > 0.001) parts.push('brightness(' + gain.toFixed(3) + ')');
             // CSS contrast()/saturate() reject negative
@@ -4156,6 +4162,9 @@
           edExposure.value = String(s.exposure || 0);
           edClarity.value = String(s.clarity || 0);
           edHdr.value = String(s.hdr || 0);
+          edPreset1Bright.value = String(preset1Bright(s.preset1Bright));
+          edPreset1Btn.classList.toggle('active', !!s.preset1);
+          edPreset1Btn.setAttribute('aria-pressed', s.preset1 ? 'true' : 'false');
           edSpeedRange.value = edSliderFromSpeed(s.speed);
           edBrightVal.textContent = (s.bright > 0 ? '+' : '') + s.bright;
           edContrastVal.textContent = (s.contrast > 0 ? '+' : '') + s.contrast;
@@ -4165,6 +4174,7 @@
           edExposureVal.textContent = ((s.exposure || 0) > 0 ? '+' : '') + (s.exposure || 0);
           edClarityVal.textContent = ((s.clarity || 0) > 0 ? '+' : '') + (s.clarity || 0);
           edHdrVal.textContent = ((s.hdr || 0) > 0 ? '+' : '') + (s.hdr || 0);
+          edPreset1BrightVal.textContent = preset1Bright(s.preset1Bright).toFixed(1);
           edSpeedVal.textContent = s.speed.toFixed(2) + 'x';
           var chips = $('edSpeedChips').querySelectorAll('[data-speed]');
           for (var i = 0; i < chips.length; i++) {
@@ -4320,6 +4330,84 @@
         function adjSharpAmount(sharp) {
           return Math.max(-1.9, Math.min(3, (sharp || 0) / 100 * 1.5));
         }
+
+        /* ---- プリセット1 (preset 1): a fixed per-channel tone
+           curve (the 256-entry LUT below, applied identically to
+           R, G and B; alpha untouched) followed by its own
+           brightness multiplier (0..10, step 0.1, default 1 —
+           the CSS brightness() of the original: 1 = unchanged,
+           0 = black, 2 = double, clamped at 255). It runs FIRST,
+           before every other adjustment slider, so with the other
+           sliders at 0 the result is exactly
+           clamp(round(LUT[v] * brightness)) per channel.
+           Consumers: the image routine applies preset1CombinedLUT
+           before the shared adjustment LUT; the video export folds
+           the same table into its lutrgb expression (preset1Expr);
+           the video preview uses an SVG feComponentTransfer table
+           built from this same LUT plus CSS brightness(). ---- */
+        var PRESET1_LUT = new Uint8ClampedArray([0,0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,4,4,4,4,4,4,4,4,4,4,4,4,5,5,5,5,5,5,5,5,5,6,6,6,6,6,6,6,6,6,7,7,7,7,7,7,7,8,8,8,8,8,8,9,9,9,9,9,10,10,10,10,10,10,11,11,11,11,12,12,12,12,12,13,13,13,13,14,14,14,15,15,15,15,16,16,16,17,17,17,17,18,18,18,19,19,19,20,20,20,21,21,22,22,22,23,23,24,24,24,25,25,26,26,26,27,27,28,28,29,29,30,30,31,31,32,32,33,33,34,34,35,35,36,36,37,37,38,39,39,40,40,41,42,42,43,43,44,45,45,46,47,47,48,49,49,50,51,52,52,53,54,54,55,56,57,58,58,59,60,61,62,62,63,64,65,67,70,74,79,84,90,96,103,110,118,126,134,143,152,161,170,179,188,197,206,215,224,232,240,248,255]);
+        function preset1Bright(x) {
+          x = parseFloat(x);
+          return isFinite(x) ? Math.max(0, Math.min(10, x)) : 1;
+        }
+        function preset1CombinedLUT(bright) {
+          var b = preset1Bright(bright);
+          var lut = new Uint8ClampedArray(256);
+          for (var i = 0; i < 256; i++) lut[i] = PRESET1_LUT[i] * b;
+          return lut;
+        }
+        // The combined table as an FFmpeg lutrgb expression in
+        // `val`: the table is monotonic, so it is exactly the sum
+        // of its step increments, diff * gte(val, threshold).
+        function preset1Expr(bright) {
+          var lut = preset1CombinedLUT(bright);
+          var terms = [];
+          for (var v = 1; v < 256; v++) {
+            var diff = lut[v] - lut[v - 1];
+            if (diff > 0) terms.push(diff + '*gte(val,' + v + ')');
+          }
+          if (!terms.length) return '0';
+          // Balanced parentheses: a flat 90-term sum (brightness
+          // 1) exceeds FFmpeg's expression parser recursion.
+          var joinBalanced = function (lo, hi) {
+            if (hi - lo === 1) return terms[lo];
+            var mid = (lo + hi) >> 1;
+            return '(' + joinBalanced(lo, mid) + '+' + joinBalanced(mid, hi) + ')';
+          };
+          return joinBalanced(0, terms.length);
+        }
+        // SVG table filter for the video preview, generated from
+        // PRESET1_LUT so the preview can never drift from the
+        // bake/export table. sRGB interpolation is essential —
+        // the SVG default (linearRGB) would shift every level.
+        (function () {
+          try {
+            var NS = 'http://www.w3.org/2000/svg';
+            var svg = document.createElementNS(NS, 'svg');
+            svg.setAttribute('width', '0');
+            svg.setAttribute('height', '0');
+            svg.setAttribute('aria-hidden', 'true');
+            svg.style.position = 'absolute';
+            var filter = document.createElementNS(NS, 'filter');
+            filter.setAttribute('id', 'vipiPreset1');
+            filter.setAttribute('color-interpolation-filters', 'sRGB');
+            var transfer = document.createElementNS(NS, 'feComponentTransfer');
+            var table = [];
+            for (var i = 0; i < 256; i++) table.push((PRESET1_LUT[i] / 255).toFixed(6));
+            ['feFuncR', 'feFuncG', 'feFuncB'].forEach(function (tag) {
+              var fn = document.createElementNS(NS, tag);
+              fn.setAttribute('type', 'table');
+              fn.setAttribute('tableValues', table.join(' '));
+              transfer.appendChild(fn);
+            });
+            var fa = document.createElementNS(NS, 'feFuncA');
+            fa.setAttribute('type', 'identity');
+            transfer.appendChild(fa);
+            filter.appendChild(transfer);
+            svg.appendChild(filter);
+            document.body.appendChild(svg);
+          } catch (e) {}
+        })();
         /* ---- 調整 (adjust): brightness / contrast / saturation /
            temperature / sharpness. Preview composes ONE CSS filter
            from the brightness map (unchanged) × contrast × saturate,
@@ -4330,10 +4418,10 @@
         function edAdjValues() {
           // Adjustment of the SELECTED segment (panels edit only it).
           var s = edSegSetting(edSelIdx());
-          return { bright: s.bright, contrast: s.contrast, sat: s.sat, temp: s.temp, sharp: s.sharp, clarity: s.clarity || 0, exposure: s.exposure || 0, hdr: s.hdr || 0 };
+          return { bright: s.bright, contrast: s.contrast, sat: s.sat, temp: s.temp, sharp: s.sharp, clarity: s.clarity || 0, exposure: s.exposure || 0, hdr: s.hdr || 0, preset1: !!s.preset1, preset1Bright: preset1Bright(s.preset1Bright) };
         }
         function edAdjIsDefault(a) {
-          return a.bright === 0 && a.contrast === 0 && a.sat === 0 && a.temp === 0 && a.sharp === 0 && (a.clarity || 0) === 0 && (a.exposure || 0) === 0 && (a.hdr || 0) === 0;
+          return a.bright === 0 && a.contrast === 0 && a.sat === 0 && a.temp === 0 && a.sharp === 0 && (a.clarity || 0) === 0 && (a.exposure || 0) === 0 && (a.hdr || 0) === 0 && !a.preset1;
         }
         function edApplyBrightness() {
           // Sliders are the view of the selected segment: write
@@ -4348,6 +4436,7 @@
           s.exposure = parseInt(edExposure.value, 10) || 0;
           s.clarity = parseInt(edClarity.value, 10) || 0;
           s.hdr = parseInt(edHdr.value, 10) || 0;
+          s.preset1Bright = preset1Bright(edPreset1Bright.value);
           edBrightVal.textContent = (s.bright > 0 ? '+' : '') + s.bright;
           edContrastVal.textContent = (s.contrast > 0 ? '+' : '') + s.contrast;
           edSatVal.textContent = (s.sat > 0 ? '+' : '') + s.sat;
@@ -4356,16 +4445,27 @@
           edExposureVal.textContent = (s.exposure > 0 ? '+' : '') + s.exposure;
           edClarityVal.textContent = (s.clarity > 0 ? '+' : '') + s.clarity;
           edHdrVal.textContent = (s.hdr > 0 ? '+' : '') + s.hdr;
+          edPreset1BrightVal.textContent = s.preset1Bright.toFixed(1);
+          edPreset1Btn.classList.toggle('active', !!s.preset1);
+          edPreset1Btn.setAttribute('aria-pressed', s.preset1 ? 'true' : 'false');
           edRenderSplitUI();
           edApplyPreview();
         }
-        [edBright, edContrast, edSat, edTemp, edSharp, edExposure, edClarity, edHdr].forEach(function (el) {
+        [edBright, edContrast, edSat, edTemp, edSharp, edExposure, edClarity, edHdr, edPreset1Bright].forEach(function (el) {
           el.addEventListener('input', edApplyBrightness);
+        });
+        edPreset1Btn.addEventListener('click', function () {
+          edHistPush();
+          var s = edSegSetting(edSelIdx());
+          s.preset1 = !s.preset1;
+          edApplyBrightness();
         });
         $('edAdjustReset').addEventListener('click', function () {
           if (edAdjIsDefault(edAdjValues())) return;
           edHistPush();
           edBright.value = '0'; edContrast.value = '0'; edSat.value = '0'; edTemp.value = '0'; edSharp.value = '0'; edExposure.value = '0'; edClarity.value = '0'; edHdr.value = '0';
+          edPreset1Bright.value = '1';
+          edSegSetting(edSelIdx()).preset1 = false;
           edApplyBrightness();
         });
 
@@ -4788,7 +4888,7 @@
         });
         // Sliders: capture the pre-drag snapshot on pointerdown and
         // commit it to history when the drag ends ('change').
-        [edBright, edContrast, edSat, edTemp, edSharp, edExposure, edClarity, edHdr, edSpeedRange].forEach(function (el) {
+        [edBright, edContrast, edSat, edTemp, edSharp, edExposure, edClarity, edHdr, edPreset1Bright, edSpeedRange].forEach(function (el) {
           el.addEventListener('pointerdown', function () { edPendingSnap = edSnapshot(); });
           el.addEventListener('change', function () {
             if (edPendingSnap) { var p = edPendingSnap; edPendingSnap = null; edHistPush(p); }
@@ -5391,6 +5491,8 @@
           edTotTime.textContent = '0:00.0';
           edBright.value = '0';
           edContrast.value = '0'; edSat.value = '0'; edTemp.value = '0'; edSharp.value = '0'; edExposure.value = '0'; edClarity.value = '0'; edHdr.value = '0';
+          edPreset1Bright.value = '1';
+          edFallbackSetting.preset1 = false; edFallbackSetting.preset1Bright = 1;
           edSpeedRange.value = '0';
           edApplyBrightness();
           edApplySpeed();
@@ -5569,6 +5671,7 @@
         // accurate_rnd+full_chroma_int converts exactly
         // (verified against the pinned Wasm core).
         function edAdjUsesLUT(s) {
+          if (s.preset1) return true;
           var f = adjLUTParams(s.bright, s.contrast, s.exposure, s.hdr);
           return f.gain !== 1 || f.contrast !== 1 || f.hdrK !== 0;
         }
@@ -5590,7 +5693,14 @@
             var f = adjLUTParams(s.bright, s.contrast, s.exposure, s.hdr);
             // The LUT formula itself (see brightContrastLUT):
             // gain -> contrast -> optional HDR tone curve.
-            var base = 'clip(((val/255*' + f.gain.toFixed(3) +
+            // プリセット1 folds into this same lutrgb: its
+            // combined table replaces `val`, so the preset runs
+            // first and the gain/contrast formula then applies
+            // to the preset's output — one RGB round-trip total,
+            // and with the sliders at 0 the table is exactly
+            // clamp(round(LUT[val] * preset1Bright)).
+            var valExpr = s.preset1 ? '(' + preset1Expr(s.preset1Bright) + ')' : 'val';
+            var base = 'clip(((' + valExpr + '/255*' + f.gain.toFixed(3) +
               '-0.5)*' + f.contrast.toFixed(3) + '+0.5),0,1)';
             var expr = f.hdrK !== 0
               ? 'clip((' + base + (f.hdrK < 0 ? '-' : '+') + Math.abs(f.hdrK).toFixed(3) + '*0.6*sin(PI*' + base + ')*(0.5-' + base + '))*255+0.5,0,255)'
@@ -5967,6 +6077,8 @@
           edClearStrip();
           edBright.value = '0';
           edContrast.value = '0'; edSat.value = '0'; edTemp.value = '0'; edSharp.value = '0'; edExposure.value = '0'; edClarity.value = '0'; edHdr.value = '0';
+          edPreset1Bright.value = '1';
+          edFallbackSetting.preset1 = false; edFallbackSetting.preset1Bright = 1;
           edSpeedRange.value = '0';
           edApplyBrightness();
           edApplySpeed();
@@ -6041,6 +6153,8 @@
         var imAdjExposure = $('imAdjExposure'), imAdjClarity = $('imAdjClarity'), imAdjHdr = $('imAdjHdr');
         var imAdjExposureVal = $('imAdjExposureVal'), imAdjClarityVal = $('imAdjClarityVal'), imAdjHdrVal = $('imAdjHdrVal');
         var imAdjApplyBtn = $('imAdjApply');
+        var imPreset1Btn = $('imPreset1'), imPreset1Bright = $('imPreset1Bright'), imPreset1BrightVal = $('imPreset1BrightVal');
+        var imPreset1 = false;
         var imAdjCanvas = $('imAdjCanvas');
         // Adjust preview: a downscaled copy of imCanvas (long edge
         // capped) that the SAME pixel routine as the bake runs on,
@@ -6895,11 +7009,13 @@
             sharp: parseInt(imAdjSharp.value, 10) || 0,
             clarity: parseInt(imAdjClarity.value, 10) || 0,
             exposure: parseInt(imAdjExposure.value, 10) || 0,
-            hdr: parseInt(imAdjHdr.value, 10) || 0
+            hdr: parseInt(imAdjHdr.value, 10) || 0,
+            preset1: imPreset1,
+            preset1Bright: preset1Bright(imPreset1Bright.value)
           };
         }
         function imAdjIsDefault(a) {
-          return a.bright === 0 && a.contrast === 0 && a.sat === 0 && a.temp === 0 && a.sharp === 0 && (a.clarity || 0) === 0 && (a.exposure || 0) === 0 && (a.hdr || 0) === 0;
+          return a.bright === 0 && a.contrast === 0 && a.sat === 0 && a.temp === 0 && a.sharp === 0 && (a.clarity || 0) === 0 && (a.exposure || 0) === 0 && (a.hdr || 0) === 0 && !a.preset1;
         }
         // Kelvin -> RGB (Tanner Helland approximation), used as
         // per-channel gains relative to 6500K — the same target
@@ -6924,6 +7040,7 @@
           // the video preview's CSS brightness() -> contrast()
           // composition exactly (see brightContrastLUT).
           var lut = brightContrastLUT(a.bright, a.contrast, a.exposure, a.hdr);
+          var p1Lut = a.preset1 ? preset1CombinedLUT(a.preset1Bright) : null;
           var ch, px;
           var satF = adjSatFactor(a.sat, a.hdr);
           var gains = [1, 1, 1];
@@ -6935,7 +7052,7 @@
             }
           }
           for (px = 0; px < d.length; px += 4) {
-            var r = lut[d[px]], g = lut[d[px + 1]], b = lut[d[px + 2]];
+            var r = lut[p1Lut ? p1Lut[d[px]] : d[px]], g = lut[p1Lut ? p1Lut[d[px + 1]] : d[px + 1]], b = lut[p1Lut ? p1Lut[d[px + 2]] : d[px + 2]];
             if (Math.abs(satF - 1) > 0.0005) {
               var luma = 0.299 * r + 0.587 * g + 0.114 * b;
               r = luma + (r - luma) * satF;
@@ -7074,6 +7191,9 @@
           imAdjExposureVal.textContent = (a.exposure > 0 ? '+' : '') + a.exposure;
           imAdjClarityVal.textContent = (a.clarity > 0 ? '+' : '') + a.clarity;
           imAdjHdrVal.textContent = (a.hdr > 0 ? '+' : '') + a.hdr;
+          imPreset1BrightVal.textContent = a.preset1Bright.toFixed(1);
+          imPreset1Btn.classList.toggle('active', imPreset1);
+          imPreset1Btn.setAttribute('aria-pressed', imPreset1 ? 'true' : 'false');
           imAdjApplyBtn.disabled = !imFile || imAdjIsDefault(a);
           if (imTool !== 'adjust' || !imFile || imAdjIsDefault(a)) { imAdjHidePreview(); return; }
           // Until the first preview frame lands, keep the main
@@ -7092,10 +7212,15 @@
           imAdjBright.value = '0'; imAdjContrast.value = '0'; imAdjSat.value = '0';
           imAdjTemp.value = '0'; imAdjSharp.value = '0';
           imAdjExposure.value = '0'; imAdjClarity.value = '0'; imAdjHdr.value = '0';
+          imPreset1 = false; imPreset1Bright.value = '1';
           imAdjPreview();
         }
-        [imAdjBright, imAdjContrast, imAdjSat, imAdjTemp, imAdjSharp, imAdjExposure, imAdjClarity, imAdjHdr].forEach(function (el) {
+        [imAdjBright, imAdjContrast, imAdjSat, imAdjTemp, imAdjSharp, imAdjExposure, imAdjClarity, imAdjHdr, imPreset1Bright].forEach(function (el) {
           el.addEventListener('input', imAdjPreview);
+        });
+        imPreset1Btn.addEventListener('click', function () {
+          imPreset1 = !imPreset1;
+          imAdjPreview();
         });
         $('imAdjReset').addEventListener('click', function () {
           imAdjResetSliders();
